@@ -557,7 +557,7 @@ private struct SpeechEvent: Decodable {
             let content = UNMutableNotificationContent()
             content.title = "PaperLingo · 今天的 10 分钟"
             content.categoryIdentifier="DAILY_REVIEW"
-            content.body = queue.isEmpty ? "读一段论文，积累今天的表达，再来做一组听力练习。" : "\(queue.count) 项待复习：\(queue.prefix(3).map {String($0.text.prefix(55))}.joined(separator: " · "))。点此开始认词与听力。"
+            content.body = queue.isEmpty ? "今天也可以练雅思词汇。点此开始认词或听力。" : "本次可复习的个人词汇有 \(queue.prefix(3).map {String($0.text.prefix(55))}.joined(separator: " · "))。点此开始混合练习。"
             content.sound = .default
             var components = calendar.dateComponents([.year,.month,.day,.hour,.minute], from: fire)
             components.timeZone = calendar.timeZone

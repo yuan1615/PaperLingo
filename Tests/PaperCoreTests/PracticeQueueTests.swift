@@ -65,4 +65,74 @@ final class PracticeQueueTests {
         }
         XCTAssertEqual(Scheduler.queue([familiar,forgotten],at:now).first?.id,forgotten.id)
     }
+
+    func testExtraPracticeIncludesFutureCardsAndRotates() {
+        let words = (0..<16).map { index in
+            var future = word("future-\(index)")
+            future.due = now.addingTimeInterval(86400)
+            return future
+        }
+        var random = PracticeRandom(state: 17)
+        XCTAssertTrue(Scheduler.practiceQueue(words, at: now, using: &random).isEmpty)
+        let first = Scheduler.extraPracticeQueue(words, at: now, using: &random)
+        let previous = Set(first.map(\.id))
+        let next = Scheduler.extraPracticeQueue(words, at: now, avoiding: first.map(\.id), using: &random)
+        XCTAssertEqual(first.count, Scheduler.extraPracticeLimit)
+        XCTAssertEqual(Set(next.map(\.id)).count, Scheduler.extraPracticeLimit)
+        XCTAssertEqual(Set(next.map(\.id)).subtracting(previous).count, words.count - first.count)
+        XCTAssertEqual(Scheduler.extraPracticeQueue([words[0]], at: now, avoiding: [words[0].id], using: &random), [words[0]])
+        XCTAssertTrue(Scheduler.extraPracticeQueue([], at: now, using: &random).isEmpty)
+    }
+
+    func testMixedReviewCompositionAndPriority() {
+        var papers = (0..<24).map { word("paper-\($0)") }
+        var exams = (0..<30).map { word("exam-\($0)") }
+        for i in 1..<papers.count { papers[i].due = now.addingTimeInterval(86400) }
+        for i in 2..<6 { exams[i].due = now.addingTimeInterval(86400) }
+        for i in 6..<exams.count { exams[i].due = .distantFuture }
+        let paperIDs = Set(papers.map(\.id))
+        let examIDs = Set(exams.map(\.id))
+        var rng = PracticeRandom(state: 31)
+        let group = Scheduler.mixedPracticeQueue(personal: papers, ielts: exams, at: now, newIELTSLimit: 2, using: &rng)
+        XCTAssertEqual(group.count, 20)
+        XCTAssertEqual(Set(group.map(\.id)).count, 20)
+        for i in stride(from: 0, to: group.count, by: 5) {
+            XCTAssertEqual(group[i..<i + 5].filter { paperIDs.contains($0.id) }.count, 3)
+        }
+        XCTAssertEqual(group.first { paperIDs.contains($0.id) }?.id, papers[0].id)
+        let chosenExam = group.filter { examIDs.contains($0.id) }
+        XCTAssertEqual(chosenExam.count, 8)
+        XCTAssertEqual(Set(chosenExam.prefix(2).map(\.id)), Set(exams.prefix(2).map(\.id)))
+        XCTAssertTrue(chosenExam[2..<4].allSatisfy { $0.due == .distantFuture })
+        XCTAssertTrue(chosenExam.suffix(4).allSatisfy { $0.due > now && $0.due != .distantFuture })
+
+        let extra = Scheduler.mixedPracticeQueue(personal: papers, ielts: exams, extra: true, at: now,
+                                                 avoiding: group.map(\.id), using: &rng)
+        XCTAssertEqual(extra.count, 10)
+        XCTAssertEqual(extra.filter { examIDs.contains($0.id) }.count, 4)
+        XCTAssertTrue(Set(extra.map(\.id)).isDisjoint(with: group.map(\.id)))
+    }
+
+    func testMixedPracticeShortagesAndOverlap() {
+        let personal = word("resilient")
+        var duplicate = word("ielts:resilient")
+        duplicate.text = "Resilient."
+        let unseen = (0..<25).map { index -> Vocabulary in
+            var card = word("exam-\(index)")
+            card.due = .distantFuture
+            return card
+        }
+        var rng = PracticeRandom(state: 12)
+        let group = Scheduler.mixedPracticeQueue(personal: [personal], ielts: [duplicate] + unseen,
+                                                 at: now, newIELTSLimit: 0, using: &rng)
+        XCTAssertEqual(group.count, 20)
+        XCTAssertTrue(group.contains(personal))
+        XCTAssertTrue(!group.contains(duplicate))
+        XCTAssertEqual(Set(group.map(\.id)).count, 20)
+        let emptyPersonal = Scheduler.mixedPracticeQueue(personal: [], ielts: unseen, extra: true, at: now, using: &rng)
+        XCTAssertEqual(emptyPersonal.count, 10)
+        XCTAssertTrue(emptyPersonal.allSatisfy { $0.due == .distantFuture })
+        let oneWord = Scheduler.mixedPracticeQueue(personal: [personal], ielts: [duplicate], at: now, using: &rng)
+        XCTAssertEqual(oneWord, [personal])
+    }
 }

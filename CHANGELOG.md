@@ -4,6 +4,9 @@ Notable changes are recorded here. Version numbers follow `MAJOR.MINOR.PATCH`; v
 
 ## [Unreleased]
 
+- Bundle 2,000 IELTS study words selected from Word Atlas using NGSL frequency data, with Chinese definitions, usage notes and bilingual examples. [Sources and licenses](Resources/IELTS/SOURCES.md)
+- Mix IELTS and personal paper vocabulary in daily recognition and listening practice. A full round has 8 IELTS cards and 12 personal cards. After the daily plan, learners can continue in rounds of 4 and 6. Extra ratings count toward practice and preserve scheduled review dates.
+- Show the saved contextual meaning in the vocabulary list and its search results after a word explanation is completed.
 - Redesign Mac speaking practice around a live conversation. Coach captions appear as the reply streams, controls stay within reach as messages scroll, and completed turns open directly in the review view.
 - Type a message in any speaking-practice mode and hear the coach reply on the same Realtime connection. Keyboard sessions use only the output device. Typed turns can be reviewed and saved alongside the selected paper or vocabulary.
 - Keep speaking practice available when macOS cannot start echo cancellation. PaperLingo retries with separate microphone and playback engines and shows device-specific details if both attempts fail.

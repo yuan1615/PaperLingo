@@ -42,9 +42,14 @@ enum Route: String, CaseIterable { case reading = "阅读空间", library="研�
     @Published var toast: String?
     @Published var showLink = false
     @Published var reviewedToday = 0
+    private(set) var ieltsCatalog: [String: IELTSWord] = [:]
+    private(set) var ieltsCatalogError: String?
+    private var ieltsProgress: [String: IELTSProgress] = [:]
+    private var paperDuplicates: Set<String> = []
     @Published var jumpPage: Int?
     @Published var queue: [Vocabulary] = []
     @Published var reviewIndex = 0
+    @Published private(set) var reviewIsExtra = false
     @Published var revealed = false
     @Published var listening = false
     @Published var reviewContext = ""
@@ -124,6 +129,7 @@ enum Route: String, CaseIterable { case reading = "阅读空间", library="研�
     var dueWords: [Vocabulary] { Scheduler.queue(words, limit: Int.max) }
     var currentCard: Vocabulary? { queue.indices.contains(reviewIndex) ? queue[reviewIndex] : nil }
     init(researchClient:ResearchClient=ResearchClient(),translationPort:Int=11434, speakingSession: SpeakingSession? = nil,
+         ieltsCatalogURL: URL? = Bundle.main.resourceURL?.appendingPathComponent("IELTS/words.json"),
          onlineClient: @escaping () throws -> OpenAIClient = OnlineAccess.client) {
         self.researchClient=researchClient
         self.translationPort=translationPort
@@ -134,6 +140,14 @@ enum Route: String, CaseIterable { case reading = "阅读空间", library="研�
         let config=configURL.flatMap{try? Data(contentsOf:$0)}.flatMap{try? JSONSerialization.jsonObject(with:$0) as? [String:String]}
         let directory=env ?? config?["data"]
         dataURL = directory.map { URL(fileURLWithPath: $0) } ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("PaperLingo")
+        if let ieltsCatalogURL {
+            do {
+                let entries = try IELTSWord.load(from: ieltsCatalogURL)
+                ieltsCatalog = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+            } catch {
+                ieltsCatalogError = "雅思词库读取失败，当前可练习个人词汇。"
+            }
+        }
         do {
             try FileManager.default.createDirectory(at: dataURL.appendingPathComponent("Papers"), withIntermediateDirectories: true)
             db = try Database(url: dataURL.appendingPathComponent("library.sqlite"))
@@ -163,6 +177,8 @@ enum Route: String, CaseIterable { case reading = "阅读空间", library="研�
     func reload() throws {
         guard let db else { throw AppError.message("数据库未打开，请检查数据目录权限。") }
         papers=try db.papers();words=try db.vocabulary();reviewedToday=try db.reviewsToday()
+        ieltsProgress = try db.ieltsProgress()
+        paperDuplicates = Set(words.map { "ielts:" + TextTools.key($0.text) }).intersection(ieltsCatalog.keys)
         wordExplanations=try db.wordExplanations()
         speakingExpressions = try db.speakingExpressions()
         records=try db.paperRecords();digests=try db.latestDigests();researchNotes=try db.allNotes();textStatuses=try db.textStatuses()
@@ -281,10 +297,48 @@ enum Route: String, CaseIterable { case reading = "阅读空间", library="研�
         if expandedWordID == word.id {expandedWordID=nil;cancelWordExplanation()}
         do { try db?.deleteWord(word.id); try reload(); Task { await reminders.schedule(words) } } catch { self.error=error.localizedDescription }
     }
-    func beginReview(listening: Bool) {
-        audio.stop(); self.listening=listening; queue=Scheduler.practiceQueue(words,avoiding:queue.map(\.id)); reviewIndex=0; revealed=false
-        reviewSessionDay=Date()
+    private func newIELTSAllowance(at now: Date) -> Int {
+        let introduced = ieltsProgress.values.filter { Calendar.current.isDate($0.introduced, inSameDayAs: now) }.count
+        return max(0, Scheduler.dailyNewIELTSLimit - introduced)
+    }
+
+    func plannedReviewCount(at now: Date) -> Int {
+        let personal = words.lazy.filter { $0.due <= now }.count
+        let studied = ieltsProgress.filter { ieltsCatalog[$0.key] != nil && !paperDuplicates.contains($0.key) }
+        let unseen = ieltsCatalog.count - paperDuplicates.count - studied.count
+        return personal + studied.values.filter { $0.due <= now }.count + min(unseen, newIELTSAllowance(at: now))
+    }
+
+    func cardIsExtra(_ word: Vocabulary, at now: Date = Date()) -> Bool {
+        if reviewIsExtra { return true }
+        if ieltsCatalog[word.id] != nil {
+            if let progress = ieltsProgress[word.id] { return progress.due > now }
+            return newIELTSAllowance(at: now) == 0
+        }
+        return (words.first { $0.id == word.id }?.due ?? word.due) > now
+    }
+
+    func beginReview(listening: Bool, extra: Bool = false, at now: Date = Date()) {
+        let previous = queue.map(\.id)
+        let candidates = ieltsCatalog.values.filter { !paperDuplicates.contains($0.id) }
+            .map { $0.card(progress: ieltsProgress[$0.id], at: now) }
+        let group = extra || plannedReviewCount(at: now) > 0
+            ? Scheduler.mixedPracticeQueue(personal: words, ielts: candidates, extra: extra, at: now,
+                                           avoiding: previous, newIELTSLimit: newIELTSAllowance(at: now))
+            : []
+        audio.stop()
+        self.listening = listening
+        queue = group
+        reviewIndex = 0
+        reviewIsExtra = extra && !group.isEmpty
+        revealed = false
+        reviewSessionDay = now
         loadReviewContext()
+    }
+    func continueReview() {
+        guard currentCard == nil, !words.isEmpty || !ieltsCatalog.isEmpty else { return }
+        let now = Date()
+        beginReview(listening: listening, extra: plannedReviewCount(at: now) == 0, at: now)
     }
     func openReview(listening requested:Bool?=nil) {
         if route != .review {audio.stop()}
@@ -293,7 +347,7 @@ enum Route: String, CaseIterable { case reading = "阅读空间", library="研�
             beginReview(listening:requested ?? false);return
         }
         let previous=currentCard?.id
-        let available=Set(words.map(\.id))
+        let available = Set(words.map(\.id)).union(ieltsCatalog.keys).subtracting(paperDuplicates)
         let completed=queue.prefix(reviewIndex).filter{available.contains($0.id)}.count
         queue.removeAll{!available.contains($0.id)}
         reviewIndex=completed
@@ -327,23 +381,46 @@ enum Route: String, CaseIterable { case reading = "阅读空间", library="研�
         }
     }
     func grade(_ grade: Grade) {
-        guard revealed, let word=currentCard else { return }
-        do { try db?.review(word,grade:grade,mode:listening ? "listening" : "recognition"); try reload(); audio.stop(); reviewIndex+=1; revealed=false; loadReviewContext(); Task { await reminders.schedule(words) } }
-        catch { self.error=error.localizedDescription }
+        guard revealed, let word = currentCard, let db else { return }
+        do {
+            let now = Date()
+            let extra = cardIsExtra(word, at: now)
+            if let entry = ieltsCatalog[word.id] {
+                try db.reviewIELTS(entry, grade: grade, listening: listening, extra: extra, now: now)
+            } else if extra {
+                try db.recordExtraPractice(word, grade: grade, listening: listening, now: now)
+            } else {
+                try db.review(word, grade: grade, mode: listening ? "listening" : "recognition", now: now)
+            }
+            audio.stop()
+            reviewIndex += 1
+            revealed = false
+            loadReviewContext()
+            if extra {
+                reviewedToday = try db.reviewsToday()
+            } else if ieltsCatalog[word.id] != nil {
+                ieltsProgress = try db.ieltsProgress()
+                reviewedToday = try db.reviewsToday()
+            } else {
+                try reload()
+                Task { await reminders.schedule(words) }
+            }
+        } catch { self.error = error.localizedDescription }
     }
     func exportBackup() {
         let panel=NSSavePanel(); panel.allowedContentTypes=[.json]; panel.nameFieldStringValue="PaperLingo-backup.json"
         guard panel.runModal() == .OK, let url=panel.url else { return }
         do {
             struct Backup: Codable {
-                var version=6;var exported=Date()
+                var version=7;var exported=Date()
                 var papers:[Paper];var vocabulary:[Vocabulary]
                 var records:[PaperRecord];var notes:[PaperNote];var digests:[PaperDigest]
                 var speakingExpressions: [SpeakingPracticeExpression]
                 var wordExplanations:[WordExplanation]
+                var ieltsProgress: [String: IELTSProgress]
             }
             let encoder=JSONEncoder(); encoder.outputFormatting=[.prettyPrinted,.sortedKeys]; encoder.dateEncodingStrategy = .iso8601
-            try encoder.encode(Backup(papers:papers,vocabulary:words,records:papers.map{record(for:$0)},notes:researchNotes,digests:Array(digests.values),speakingExpressions:speakingExpressions,wordExplanations:words.compactMap{explanation(for:$0)})).write(to:url,options:.atomic)
+            try encoder.encode(Backup(papers:papers,vocabulary:words,records:papers.map{record(for:$0)},notes:researchNotes,digests:Array(digests.values),speakingExpressions:speakingExpressions,wordExplanations:words.compactMap{explanation(for:$0)},ieltsProgress:ieltsProgress)).write(to:url,options:.atomic)
             toast="词库、论文档案和笔记已导出。PDF 与完整日志仍需备份数据目录。"
         } catch { self.error=error.localizedDescription }
     }

@@ -72,10 +72,12 @@ import SwiftUI
     func batchChecks()async throws {
         store.engines.analysisReady=true
         let preserved=try store.db!.vocabulary()
-        try addWords(["adaptive","sparse","compact"])
+        try addWords(["adaptive","sparse","compact representation"])
         try store.db!.promote(text:"This is a saved sentence for testing.",translation:"合成整句",context:"This is a saved sentence for testing.",paper:nil,page:0)
         try store.reload()
         let sentence=store.words.first{$0.kind == "句子"}!
+        let phrase=store.words.first{$0.text == "compact representation"}!
+        try check(store.vocabularyMeaning(for:phrase) == phrase.translation,"A phrase without an explanation shows its lookup translation")
         let expected=store.unexplainedWords.count
         let before=try await status(),beforeCalls=before["calls"] as! Int
         let beforeUnloads=(before["events"] as! [[String:Any]]).filter{$0["kind"] as? String == "unload"}.count
@@ -87,6 +89,7 @@ import SwiftUI
         let requests=Array((after["requests"] as! [[String:Any]]).dropFirst(beforeCalls))
         let unloads=(after["events"] as! [[String:Any]]).filter{$0["kind"] as? String == "unload"}.count
         try check(store.wordExplanationBatch?.completed == expected && store.unexplainedWords.isEmpty,"One batch fills every uncached word and phrase, even when the visible list is empty")
+        try check(store.vocabularyMeaning(for:phrase) == store.explanation(for:phrase)?.content.meaning && store.vocabularyMeaning(for:phrase) != phrase.translation,"Batch completion replaces the phrase's displayed lookup translation with its contextual meaning")
         try check(try await calls() == beforeCalls+expected && store.explanation(for:sentence) == nil,"Batch skips valid caches and sentences; repeated clicks cannot duplicate requests")
         try check(requests.allSatisfy{$0["keep_alive"] as? Int == 60} && unloads == beforeUnloads+1,"A continuous batch reuses the model and unloads once when finished")
         let original=try store.db!.vocabulary().filter{word in preserved.contains{$0.id == word.id}}
@@ -187,7 +190,7 @@ import SwiftUI
         try await until {self.store.wordExplanationTask == nil}
         try check(try await calls() == before,"Rapid switching cancels debounce; reopening a cached word makes no model call")
         let reopened=AppStore(researchClient:client,translationPort:port)
-        try check(reopened.explanation(for:a) == store.explanation(for:a),"Contextual explanation persists across store reopening")
+        try check(reopened.vocabularyMeaning(for:a) == store.explanation(for:a)?.content.meaning && reopened.explanation(for:a) == store.explanation(for:a),"Reopening a word uses its saved contextual meaning as the primary definition")
         store.engines.modelDigests[ResearchModels.analysis]="changed-model"
         try check(store.explanation(for:a) == nil,"A changed model signature invalidates its cached explanation")
         store.engines.modelDigests.removeValue(forKey:ResearchModels.analysis)
@@ -197,7 +200,7 @@ import SwiftUI
         try changed.write(to:store.fileURL(paper),atomically:true,encoding:.utf8)
         try store.db!.record(text:a.text,translation:a.translation,context:changed,paper:paper,page:0)
         try store.reload();a=store.words.first{$0.id==a.id}!
-        try check(store.explanation(for:a) == nil,"A new paper context invalidates the old explanation")
+        try check(store.explanation(for:a) == nil && store.vocabularyMeaning(for:a) == a.translation,"A new paper context invalidates the old explanation and restores the lookup translation")
         store.showWordDetails(a);try await until {self.store.wordExplanationTask == nil}
         var saved=store.explanation(for:a)!
         let regeneratedCalls=try await calls()

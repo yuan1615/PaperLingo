@@ -2,6 +2,12 @@
 
 The root [MIT License](LICENSE) covers PaperLingo's own source and documentation. Third-party materials, including files in `packaging/third-party/`, retain their original licenses. Model weights and runtime binaries are not committed to this repository.
 
+## IELTS practice vocabulary
+
+The app includes an offline collection of 2,000 study cards. **Word Atlas contributors — CC BY 4.0** supplied the Chinese definitions, collocations, usage notes and bilingual examples. PaperLingo selected entries, combined tagged senses and paired each word with one collocation and one example. [Word Atlas data at the source revision](https://github.com/designfuchen/word-atlas/blob/a0116273219cd826303d0c2e5f485b3b342fb878/data/word-atlas.json) · [Upstream attribution and terms](https://github.com/designfuchen/word-atlas/blob/a0116273219cd826303d0c2e5f485b3b342fb878/CONTENT_LICENSE.md) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+PaperLingo used the Standard Frequency Index from the extended **New General Service List** by Charles Browne, Brent Culligan and Joseph Phillips to select common words within each proficiency level. The NGSL data and PaperLingo's resulting `words.json` collection are available under CC BY-SA 4.0. [NGSL project and license](https://www.newgeneralservicelist.com/new-general-service-list) · [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) · [Bundled attribution and selection details](Resources/IELTS/SOURCES.md).
+
 ## OmniVoice
 
 - Code: <https://github.com/k2-fsa/OmniVoice>, version 0.2.1, Apache-2.0.

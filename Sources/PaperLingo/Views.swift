@@ -95,7 +95,7 @@ struct Sidebar:View {
                 nav(.reading,icon:"doc.text.magnifyingglass",count:nil)
                 nav(.library,icon:"books.vertical",count:store.papers.count)
                 nav(.vocabulary,icon:"square.stack",count:store.words.count)
-                nav(.review,icon:"sun.max",count:store.dueWords.count)
+                nav(.review,icon:"sun.max",count:store.plannedReviewCount(at:Date()))
                 nav(.speaking,icon:"waveform.and.mic",count:nil)
             }.padding(.horizontal,13)
             if store.route != .library {
@@ -317,7 +317,7 @@ struct LearningPanel:View {
                 VStack(alignment:.leading,spacing:10) {
                     Label("让不熟悉的表达，慢慢熟悉",systemImage:"leaf").font(.system(size:11,weight:.medium))
                     Text("成功查阅的单词和短语会自动积累。查得越多、越容易忘，复习优先级越高。").font(.system(size:10)).foregroundStyle(Palette.muted).lineSpacing(6)
-                    Button {store.openReview()} label:{HStack {Text("今日待复习");Spacer();Text("\(store.dueWords.count) 项 →")}}.buttonStyle(ReadingButtonStyle()).font(.system(size:11)).foregroundStyle(Palette.green).padding(.top,5)
+                    Button {store.openReview()} label:{HStack {Text("今日练习");Spacer();Text("\(store.plannedReviewCount(at:Date())) 项 →")}}.buttonStyle(ReadingButtonStyle()).font(.system(size:11)).foregroundStyle(Palette.green).padding(.top,5)
                 }
             }.padding(23)
         }.background(Color.white.opacity(0.52))
@@ -330,7 +330,11 @@ struct VocabularyScreen:View {
     @State private var kind="全部"
     @State private var sort="高频优先"
     var filtered:[Vocabulary] {
-        let list=store.words.filter{(kind=="全部" || $0.kind==kind) && (search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) || $0.translation.contains(search))}
+        let list = store.words.filter { word in
+            (kind == "全部" || word.kind == kind) &&
+                (search.isEmpty || word.text.localizedCaseInsensitiveContains(search) ||
+                 store.vocabularyMeaning(for: word).localizedCaseInsensitiveContains(search))
+        }
         if sort=="高频优先" {return list.sorted{$0.lookups == $1.lookups ? $0.lastSeen > $1.lastSeen : $0.lookups > $1.lookups}}
         return list.sorted{$0.due < $1.due}
     }
@@ -408,7 +412,13 @@ struct WordRow:View {
     var body:some View {
         VStack(alignment:.leading,spacing:14) {
             HStack(alignment:.top,spacing:18) {
-                VStack(alignment:.leading,spacing:7) {HStack {Text(TextTools.clean(word.text)).font(.system(size:20,weight:.medium,design:.serif)).textSelection(.enabled);Text(word.kind).font(.system(size:9)).foregroundStyle(Palette.muted)};Text(word.translation).font(.system(size:12)).foregroundStyle(Palette.muted).textSelection(.enabled).lineLimit(expanded ? nil : 2)}.frame(maxWidth:.infinity,alignment:.leading)
+                VStack(alignment:.leading,spacing:7) {
+                    HStack {
+                        Text(TextTools.clean(word.text)).font(.system(size:20,weight:.medium,design:.serif)).textSelection(.enabled)
+                        Text(word.kind).font(.system(size:9)).foregroundStyle(Palette.muted)
+                    }
+                    Text(store.vocabularyMeaning(for: word)).font(.system(size:12)).foregroundStyle(Palette.muted).textSelection(.enabled).lineLimit(expanded ? nil : 2)
+                }.frame(maxWidth:.infinity,alignment:.leading)
                 VStack(alignment:.trailing,spacing:7) {Text("查阅 \(word.lookups) 次").font(.system(size:10,weight:.medium));Text(word.due <= Date() ? "待复习" : word.due.formatted(date:.abbreviated,time:.omitted)).font(.system(size:9)).foregroundStyle(word.due <= Date() ? Palette.orange : Palette.muted)}
                 Button {store.audio.speak(word.text)} label:{Image(systemName:"speaker.wave.2")}.buttonStyle(ReadingButtonStyle()).help("朗读")
                 Button {store.toggleWordDetails(word)} label:{Label("语境讲解",systemImage:expanded ? "chevron.up" : "chevron.down").font(.system(size:11))}.buttonStyle(ReadingButtonStyle()).help("展开原句与词语讲解")
@@ -442,7 +452,7 @@ struct WordExplanationPanel:View {
                 }
             }
             if let cached {
-                WordExplanationContent(content:cached.content)
+                WordExplanationContent(content:cached.content, showsMeaning:false)
                 Text((cached.generatedOnline ? "OpenAI 生成" : "本地生成") + (cached.contextIsExcerpt ? " · 依据选词附近片段" : " · 已保存在本机")).font(.system(size:10)).foregroundStyle(Palette.muted)
             }
             if let error=store.wordExplanationError {
@@ -467,9 +477,10 @@ struct WordExplanationPanel:View {
 
 struct WordExplanationContent:View {
     let content:WordExplanationDraft
+    var showsMeaning = true
     var body:some View {
         VStack(alignment:.leading,spacing:12) {
-            line("本句词义",content.meaning)
+            if showsMeaning {line("本句词义",content.meaning)}
             line("结合原句",content.inContext)
             line("用法提示",content.usage)
         }
@@ -484,27 +495,42 @@ struct WordExplanationContent:View {
 
 struct ReviewScreen:View {
     @ObservedObject var store:AppStore
+    private var groupDescription: String {
+        if let error = store.ieltsCatalogError { return error }
+        guard !store.ieltsCatalog.isEmpty else { return "优先巩固不熟悉的表达" }
+        guard !store.queue.isEmpty else { return "雅思词汇 40% · 个人词汇 60%" }
+        let exam = store.queue.filter { store.ieltsCatalog[$0.id] != nil }.count
+        return "本组雅思词汇 \(exam) 项 · 个人词汇 \(store.queue.count - exam) 项"
+    }
     var body:some View {
         VStack(alignment:.leading,spacing:18) {
             HStack(alignment:.top) {
                 VStack(alignment:.leading,spacing:8) {
                     Text("今日练习").font(.system(size:25,weight:.medium,design:.serif))
-                    Text("不熟悉的优先，随机练习。每天约 10 分钟。").font(.system(size:12)).foregroundStyle(Palette.muted)
+                    Text(groupDescription)
+                        .font(.system(size:12)).foregroundStyle(Palette.muted)
                 }
                 Spacer()
                 HStack(spacing:0) {modeButton("认词",icon:"character.book.closed",listening:false);modeButton("听力",icon:"headphones",listening:true)}.padding(4).background(Palette.pale,in:RoundedRectangle(cornerRadius:10))
             }
             if let word=store.currentCard {
+                let ielts = store.ieltsCatalog[word.id]
                 let hasSourceContext=store.revealed && !store.reviewContext.isEmpty && store.reviewContext != word.text
                 HStack(spacing:16) {
                     Text("\(store.reviewIndex+1) / \(store.queue.count)").font(.system(size:11,weight:.medium,design:.monospaced)).fixedSize()
                     ProgressView(value:Double(store.reviewIndex),total:Double(max(1,store.queue.count))).tint(Palette.green)
-                    Button {store.beginReview(listening:store.listening)} label:{Label("换一组",systemImage:"shuffle").font(.system(size:10)).fixedSize()}.buttonStyle(ReadingButtonStyle()).help("重新随机抽取一组到期词").accessibilityIdentifier("review.newGroup")
+                    Button {store.beginReview(listening:store.listening, extra:store.reviewIsExtra || store.plannedReviewCount(at:Date()) == 0)} label:{
+                        Label("换一组",systemImage:"shuffle").font(.system(size:10)).fixedSize()
+                    }.buttonStyle(ReadingButtonStyle()).help("重新抽取一组练习").accessibilityIdentifier("review.newGroup")
                     ReviewAudioControls(audio:store.audio)
                 }
                 ScrollView {
                 VStack(spacing:24) {
-                    Text(store.listening ? "LISTEN FIRST. TRUST YOUR EARS." : "PAUSE. RECALL. MAKE IT YOURS.").font(.system(size:9,weight:.medium,design:.monospaced)).tracking(2).foregroundStyle(Palette.muted)
+                    HStack(spacing:8) {
+                        Label(ielts == nil ? "个人词汇" : "雅思词汇", systemImage:ielts == nil ? "doc.text" : "book.closed")
+                        if store.cardIsExtra(word) { Text("· 加练").help("计入今天的练习量，保留原有复习时间") }
+                    }
+                        .font(.system(size:11,weight:.medium)).foregroundStyle(Palette.green)
                     if store.listening && !store.revealed {
                         Image(systemName:"waveform").font(.system(size:62,weight:.ultraLight)).foregroundStyle(Palette.green).padding(.vertical,16)
                         Text("先听一听，你能认出来吗？").font(.system(size:19,design:.serif))
@@ -518,21 +544,31 @@ struct ReviewScreen:View {
                                 Button {store.audio.speak(word.text)} label:{Label(word.kind == "句子" ? "选句发音" : "词条发音",systemImage:"speaker.wave.2")}.buttonStyle(.bordered).controlSize(.large).accessibilityIdentifier("review.playExpression")
                             }
                             if hasSourceContext {
-                                Button {store.audio.speak(store.reviewContext)} label:{Label("朗读原句",systemImage:"speaker.wave.2.fill")}.buttonStyle(PrimaryButton()).accessibilityIdentifier("review.playContext")
+                                Button {store.audio.speak(store.reviewContext)} label:{Label(ielts == nil ? "朗读原句" : "朗读例句",systemImage:"speaker.wave.2.fill")}.buttonStyle(PrimaryButton()).accessibilityIdentifier("review.playContext")
                             }
                         }
                     }
                     if store.revealed {
                         Divider().padding(.horizontal,50)
                         Text(word.translation).font(.system(size:19)).multilineTextAlignment(.center).lineSpacing(7).textSelection(.enabled).lineLimit(nil).fixedSize(horizontal:false,vertical:true)
-                        if let cached=store.explanation(for:word) {
+                        if let ielts {
+                            VStack(alignment:.leading,spacing:6) {
+                                Text("用法与搭配").font(.system(size:11,weight:.semibold)).foregroundStyle(Palette.green)
+                                Text(ielts.usage).font(.system(size:13)).textSelection(.enabled).lineSpacing(4)
+                            }.padding(14).frame(maxWidth:620,alignment:.leading).background(Palette.pale,in:RoundedRectangle(cornerRadius:10))
+                        } else if let cached=store.explanation(for:word) {
                             WordExplanationContent(content:cached.content).padding(16).frame(maxWidth:620,alignment:.leading).background(Palette.pale.opacity(0.45),in:RoundedRectangle(cornerRadius:10))
                         }
                         if !store.reviewContext.isEmpty && store.reviewContext != word.text {
-                            Label("论文原句",systemImage:"doc.text").font(.system(size:12,weight:.medium)).foregroundStyle(Palette.muted)
+                            Label(ielts == nil ? "论文原句" : "雅思例句",systemImage:"doc.text").font(.system(size:12,weight:.medium)).foregroundStyle(Palette.muted)
                             ReviewContextText(context:store.reviewContext,expression:word.text).multilineTextAlignment(.center).lineSpacing(6).lineLimit(nil).fixedSize(horizontal:false,vertical:true).textSelection(.enabled).accessibilityIdentifier("review.context")
+                            if let translation = ielts?.exampleTranslation {
+                                Text(translation).font(.system(size:12)).foregroundStyle(Palette.muted).textSelection(.enabled)
+                            }
                         }
-                        Text("来自 \(word.paperTitle) · 查阅 \(word.lookups) 次").font(.system(size:10)).foregroundStyle(Palette.muted).lineLimit(1)
+                        if ielts == nil {
+                            Text("来自 \(word.paperTitle) · 查阅 \(word.lookups) 次").font(.system(size:10)).foregroundStyle(Palette.muted).lineLimit(1)
+                        }
                     } else {
                         Text(store.listening ? "原文和译文暂时隐藏，先试着辨认声音。" : "想一想它的含义，再揭晓答案。").font(.system(size:12)).foregroundStyle(Palette.muted).padding(.top,10)
                     }
@@ -541,21 +577,64 @@ struct ReviewScreen:View {
                 if store.revealed {
                     HStack(spacing:12) {
                         ForEach(Grade.allCases,id:\.rawValue) {grade in
-                            let next=Scheduler.next(stage:word.stage,grade:grade,now:Date())
-                            Button {store.grade(grade)} label:{VStack(spacing:7){Text(grade.title).font(.system(size:13,weight:.semibold));Text(interval(next.due)).font(.system(size:10)).foregroundStyle(Palette.muted)}.frame(maxWidth:.infinity).padding(.vertical,15).background(grade == .good ? Palette.pale : .white,in:RoundedRectangle(cornerRadius:10)).overlay(RoundedRectangle(cornerRadius:10).stroke(Palette.line,lineWidth:1))}.buttonStyle(ReadingButtonStyle()).accessibilityIdentifier("review.grade.\(grade.rawValue)")
+                            Button {store.grade(grade)} label:{
+                                VStack(spacing:7) {
+                                    Text(grade.title).font(.system(size:13,weight:.semibold))
+                                    if !store.cardIsExtra(word) {
+                                        let next = Scheduler.next(stage:word.stage,grade:grade,now:Date())
+                                        Text(interval(next.due)).font(.system(size:10)).foregroundStyle(Palette.muted)
+                                    }
+                                }.frame(maxWidth:.infinity).padding(.vertical,15)
+                                    .background(grade == .good ? Palette.pale : .white,in:RoundedRectangle(cornerRadius:10))
+                                    .overlay(RoundedRectangle(cornerRadius:10).stroke(Palette.line,lineWidth:1))
+                            }.buttonStyle(ReadingButtonStyle()).accessibilityIdentifier("review.grade.\(grade.rawValue)")
                         }
                     }
                 } else {
                     HStack { Spacer(); Button {store.revealed=true} label:{Text("揭晓答案").frame(width:160)}.buttonStyle(PrimaryButton()).keyboardShortcut(.space,modifiers:[]); Spacer() }
                 }
+            } else if store.words.isEmpty && store.ieltsCatalog.isEmpty {
+                VStack(spacing:0) {
+                    EmptyContent(icon:"text.book.closed",title:"生词本还是空的",detail:"阅读时查过的单词和短语会自动加入生词本。")
+                    Button("去阅读"){store.route = .reading}.buttonStyle(PrimaryButton())
+                }.frame(maxHeight:.infinity)
             } else {
-                Spacer()
-                EmptyContent(icon:store.queue.isEmpty ? "sun.horizon" : "checkmark.seal",title:store.queue.isEmpty ? "今天的复习队列是空的" : "这一组，已经记在心里。",detail:store.queue.isEmpty ? "去读一篇论文，查阅的表达会在这里等你。" : "已完成 \(store.queue.count) 项练习，新的间隔已经安排好。")
-                HStack {Spacer();Button("回到阅读"){store.route = .reading}.buttonStyle(PrimaryButton());if !store.dueWords.isEmpty {Button("继续下一组"){store.beginReview(listening:store.listening)}.buttonStyle(.bordered)};Spacer()}.padding(.top,8)
-                Spacer()
+                TimelineView(.everyMinute) { _ in
+                    completion(at:Date())
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }
             HStack {Image(systemName:"clock");Text(String(format:"每天 %02d:%02d · 北京时间 · 可在设置中调整",UserDefaults.standard.object(forKey:"reminderHour") as? Int ?? 20,UserDefaults.standard.object(forKey:"reminderMinute") as? Int ?? 30));Spacer();Text("今天已练习 \(store.reviewedToday) 项")}.font(.system(size:10)).foregroundStyle(Palette.muted)
         }.padding(32).onDisappear{store.audio.stop();store.stopReviewContext()}
+    }
+    private func completion(at now: Date) -> some View {
+        let remaining = store.plannedReviewCount(at:now)
+        let completed = store.reviewIndex
+        let title = completed > 0 ? "这一组练完了" : (remaining > 0 ? "开始今天的练习" : "今日计划已完成")
+        let action = remaining > 0 ? "继续复习" : (store.reviewIsExtra ? "再练一组" : "开始加练")
+        return VStack(alignment:.leading,spacing:18) {
+            Image(systemName:completed > 0 ? "checkmark" : "text.book.closed")
+                .font(.system(size:19,weight:.medium)).foregroundStyle(Palette.green)
+                .frame(width:46,height:46).background(Palette.pale,in:RoundedRectangle(cornerRadius:12))
+                .accessibilityHidden(true)
+            VStack(alignment:.leading,spacing:8) {
+                Text(title).font(.system(size:28,weight:.medium,design:.serif)).accessibilityAddTraits(.isHeader)
+                if completed > 0 {
+                    Text("本组完成 \(completed) 项").font(.system(size:13,weight:.medium)).foregroundStyle(Palette.green)
+                }
+                Text(remaining > 0 ? "今日计划还有 \(remaining) 项，继续练习下一组。"
+                     : "想继续学，可以再练一组，每组最多 \(Scheduler.extraPracticeLimit) 项。")
+                    .font(.system(size:13)).foregroundStyle(Palette.muted).lineSpacing(4)
+            }
+            HStack(spacing:16) {
+                Button {store.continueReview()} label:{
+                    HStack(spacing:10) {Text(action);Image(systemName:"arrow.right")}
+                }.buttonStyle(PrimaryButton()).keyboardShortcut(.defaultAction).accessibilityIdentifier("review.continue")
+                Button("回到阅读"){store.route = .reading}
+                    .buttonStyle(ReadingButtonStyle()).font(.system(size:13)).foregroundStyle(Palette.green)
+            }
+        }.padding(28).frame(maxWidth:460,alignment:.leading)
+            .background(.white.opacity(0.85),in:RoundedRectangle(cornerRadius:16))
+            .overlay(RoundedRectangle(cornerRadius:16).strokeBorder(Palette.line,lineWidth:1))
     }
     func modeButton(_ title:String,icon:String,listening:Bool) -> some View {Button {store.setReviewMode(listening:listening)} label:{Label(title,systemImage:icon).font(.system(size:12,weight:.medium)).padding(.horizontal,15).padding(.vertical,9).background(store.listening==listening ? .white : .clear,in:RoundedRectangle(cornerRadius:7))}.buttonStyle(ReadingButtonStyle())}
     func interval(_ date:Date)->String {let seconds=date.timeIntervalSinceNow;if seconds<3600{return "10 分钟后"};return "\(Int((seconds/86400).rounded())) 天后"}
@@ -744,7 +823,10 @@ struct SettingsScreen:View {
             Text("论文副本、词库、查询与复习日志均保存在本机。").font(.system(size:12))
             Text(store.dataURL.path).font(.system(size:10,design:.monospaced)).foregroundStyle(Palette.muted).textSelection(.enabled)
             HStack {Button("打开数据目录"){NSWorkspace.shared.open(store.dataURL)};Button("导出词库、档案与笔记…"){store.exportBackup()}}.buttonStyle(.bordered).font(.system(size:11))
-            Text("JSON 包含词条、论文档案、个人笔记与最新摘要，不含 PDF、完整日志或检索向量；完整备份请退出应用后复制整个数据目录。目前不支持 JSON 导入。").font(.system(size:10)).foregroundStyle(Palette.muted)
+            Text("JSON 包含个人词条、雅思复习进度、论文档案、个人笔记与最新摘要。完整备份请退出应用后复制整个数据目录，目前不支持 JSON 导入。").font(.system(size:10)).foregroundStyle(Palette.muted)
+            if let notice = Bundle.main.url(forResource:"SOURCES",withExtension:"md",subdirectory:"IELTS") {
+                Button("雅思词库来源与许可"){NSWorkspace.shared.open(notice)}.buttonStyle(.link).font(.system(size:11))
+            }
         }
     }
     func statusRow(_ title:String,detail:String,ready:Bool)->some View {HStack(alignment:.top){Text(title).font(.system(size:12,weight:.medium));Spacer();Circle().fill(ready ? Palette.green : Palette.orange).frame(width:6,height:6).padding(.top,4);Text(detail).font(.system(size:11)).foregroundStyle(Palette.muted).textSelection(.enabled).multilineTextAlignment(.trailing)}}

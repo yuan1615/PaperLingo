@@ -115,6 +115,7 @@ public enum Grade: String, CaseIterable {
 
 public enum Scheduler {
     public static let days = [1, 3, 7, 14, 30, 60]
+    public static let extraPracticeLimit = 10
     public static func next(stage: Int, grade: Grade, now: Date) -> (stage: Int, due: Date) {
         switch grade {
         case .again: return (0, now.addingTimeInterval(600))
@@ -138,25 +139,42 @@ public enum Scheduler {
         return practiceQueue(words,at:now,limit:limit,avoiding:previous,using:&generator)
     }
     public static func practiceQueue<R:RandomNumberGenerator>(_ words:[Vocabulary],at now:Date=Date(),limit:Int=20,avoiding previous:[String]=[],using generator:inout R) -> [Vocabulary] {
-        guard limit > 0 else {return []}
-        // An exponential race samples without replacement from all due cards.
-        // Difficult cards are more likely to appear; no fixed top-20 cutoff.
-        var ranked:[(word:Vocabulary,key:Double)]=[]
-        for word in words where word.due <= now {
-            let stage=min(3,max(0,word.stage))
-            let learning=Double(3-stage)
-            let weight:Double=1+word.priority(at:now)+learning
-            let draw=Double.random(in:0..<1,using:&generator)
-            ranked.append((word,-log(1-draw)/weight))
+        samplePractice(words.filter { $0.due <= now }, at: now, limit: limit,
+                       previous: previous, recent: [], using: &generator)
+    }
+
+    public static func extraPracticeQueue(_ words: [Vocabulary], at now: Date = Date(),
+                                          limit: Int = extraPracticeLimit, avoiding previous: [String] = []) -> [Vocabulary] {
+        var generator = SystemRandomNumberGenerator()
+        return extraPracticeQueue(words, at: now, limit: limit, avoiding: previous, using: &generator)
+    }
+
+    public static func extraPracticeQueue<R: RandomNumberGenerator>(_ words: [Vocabulary], at now: Date = Date(),
+                                                                   limit: Int = extraPracticeLimit, avoiding previous: [String] = [],
+                                                                   using generator: inout R) -> [Vocabulary] {
+        samplePractice(words, at: now, limit: limit, previous: previous, recent: Set(previous), using: &generator)
+    }
+
+    private static func samplePractice<R: RandomNumberGenerator>(_ words: [Vocabulary], at now: Date, limit: Int,
+                                                                previous: [String], recent: Set<String>,
+                                                                using generator: inout R) -> [Vocabulary] {
+        guard limit > 0 else { return [] }
+        // Sample without replacement, weighting difficult expressions within each group.
+        var ranked = words.map { word in
+            let stage = min(3, max(0, word.stage))
+            let weight = 1 + word.priority(at: now) + Double(3 - stage)
+            let draw = Double.random(in: 0..<1, using: &generator)
+            return (word: word, key: -log(1 - draw) / weight, recent: recent.contains(word.id))
         }
-        ranked.sort {a,b in
-            if a.key == b.key {return a.word.id < b.word.id}
+        ranked.sort { a, b in
+            if a.recent != b.recent { return !a.recent }
+            if a.key == b.key { return a.word.id < b.word.id }
             return a.key < b.key
         }
-        var selected=ranked.prefix(limit).map{$0.word}
+        var selected = ranked.prefix(limit).map(\.word)
         // Small eligible pools can otherwise repeat the exact previous order.
-        if selected.count > 1,selected.map(\.id) == previous {
-            selected.swapAt(0,Int.random(in:1..<selected.count,using:&generator))
+        if selected.count > 1, selected.map(\.id) == previous {
+            selected.swapAt(0, Int.random(in: 1..<selected.count, using: &generator))
         }
         return selected
     }

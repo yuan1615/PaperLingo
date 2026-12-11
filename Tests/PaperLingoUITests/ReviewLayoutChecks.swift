@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import PaperCore
 import SwiftUI
+import Vision
 
 /// A separate app identity and data directory keep these native UI checks out of the user's library.
 @MainActor final class ReviewLayoutChecks: NSObject, NSApplicationDelegate {
@@ -100,7 +101,7 @@ import SwiftUI
             abs(a.minX-b.minX) < 0.5 && abs(a.minY-b.minY) < 0.5 && abs(a.width-b.width) < 0.5 && abs(a.height-b.height) < 0.5
         }
     }
-    func snapshot(_ name: String) throws {
+    @discardableResult func snapshot(_ name: String) throws -> CGImage {
         let view = window.contentView!
         guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw AppError.message("Cannot capture UI") }
         view.cacheDisplay(in: view.bounds, to: bitmap)
@@ -109,6 +110,7 @@ import SwiftUI
         context.setFillColor(NSColor.white.cgColor); context.fill(rect); context.draw(image,in:rect)
         guard let rendered = context.makeImage(), let data = NSBitmapImageRep(cgImage:rendered).representation(using:.png,properties:[:]) else { throw AppError.message("Cannot save UI") }
         try data.write(to:work.appendingPathComponent(name + ".png"))
+        return rendered
     }
     func sourceRepairChecks() async throws {
         let paper=Paper(id:"wrap-repair",title:"Synthetic wrapped source",filename:"wrapped.txt",kind:"WEB")
@@ -179,9 +181,162 @@ import SwiftUI
         for word in words {try store.db!.deleteWord(word.id)}
         try store.reload();store.queue=[];store.reviewIndex=0
     }
+
+    func continuationButton(in node: Any, depth: Int = 0) -> NSAccessibilityProtocol? {
+        guard depth < 30, let element = node as? NSAccessibilityProtocol else { return nil }
+        if element.accessibilityIdentifier() == "review.continue" { return element }
+        for child in element.accessibilityChildren() ?? [] {
+            if let match = continuationButton(in: child, depth: depth + 1) { return match }
+        }
+        return nil
+    }
+
+    func activateContinuation() throws {
+        if let button = continuationButton(in: window.contentView!) {
+            let frame = button.accessibilityFrame()
+            click(screen: NSPoint(x: frame.midX, y: frame.midY))
+        } else {
+            guard let enter = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],
+                                               timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
+                                               context:nil,characters:"\r",charactersIgnoringModifiers:"\r",isARepeat:false,keyCode:36)
+            else { throw AppError.message("Cannot activate the continuation button") }
+            window.sendEvent(enter)
+        }
+    }
+
+    func continuationChecks() async throws {
+        let db = store.db!
+        for index in 0..<14 {
+            try db.record(text:"extra-\(index)",translation:"合成词义",context:"A synthetic practice example.",paper:nil,page:0)
+        }
+        let dueID = try db.record(text:"remaining",translation:"剩下的",context:"Finish the remaining card.",paper:nil,page:0)
+        try store.reload()
+        for word in store.words where word.id != dueID {
+            try db.review(word,grade:.good,mode:"recognition")
+        }
+        try store.reload()
+        let priorReviews = try db.reviewsToday()
+        store.beginReview(listening:false)
+        try check(store.queue.count == 1 && store.currentCard?.id == dueID,"Only the last scheduled card enters the due group")
+        store.revealed = true
+        store.grade(.good)
+        try check(store.currentCard == nil && store.dueWords.isEmpty,"Finishing the last due card takes the learner to the completion screen")
+        let vocabulary = try db.vocabulary()
+        await settle()
+        try snapshot("review-finished")
+        try activateContinuation()
+        await settle()
+        try check(store.reviewIsExtra && store.queue.count == Scheduler.extraPracticeLimit && store.currentCard != nil,"The completion screen opens a full extra group even with no due cards")
+        let first = store.queue.map(\.id)
+        store.setReviewMode(listening:true)
+        store.route = .reading
+        await settle()
+        store.openReview()
+        await settle()
+        try check(store.reviewIsExtra && store.listening && store.queue.map(\.id) == first,"Extra listening practice keeps its group when returning from another page")
+        try snapshot("review-extra-listening")
+        for _ in first {
+            store.revealed = true
+            store.grade(.again)
+        }
+        try check(try db.vocabulary() == vocabulary,"Scoring extra cards preserves all scheduled dates, stages and lapses")
+        try check(try db.reviewsToday() == priorReviews + 1 + first.count,"Extra scores count toward today's practice")
+        await settle()
+        try snapshot("review-extra-finished")
+        try activateContinuation()
+        await settle()
+        try check(store.reviewIsExtra && store.listening && !store.revealed && store.reviewIndex == 0,"The extra completion screen starts another listening group")
+        let different = Set(store.queue.map(\.id)).subtracting(first)
+        try check(different.count == vocabulary.count - first.count,"Another group uses every available expression outside the previous extra group")
+    }
+
+    func visibleText(in image: CGImage) throws -> String {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["zh-Hans", "en-US"]
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let lines = request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []
+        return lines.joined().lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    func mixedPracticeChecks() async throws {
+        store = AppStore()
+        guard let db = store.db, store.ieltsCatalog.count == 2000, store.ieltsCatalogError == nil,
+              let dueEntry = store.ieltsCatalog["ielts:isolation"],
+              let studied = store.ieltsCatalog["ielts:abandon"] else {
+            throw AppError.message("The native test app could not load its bundled IELTS catalog")
+        }
+        // One previously studied card is due, and today's other introduction has a future date.
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: Date())!
+        try db.reviewIELTS(dueEntry, grade: .again, listening: false, extra: false, now: yesterday)
+        try db.reviewIELTS(studied, grade: .good, listening: false, extra: false)
+        guard let dueID = try db.record(text: "mixed-paper-fixture", translation: "个人测试词",
+                                         context: "This expression belongs to the paper.", paper: nil, page: 0)
+        else { throw AppError.message("Could not create the mixed personal fixture") }
+        try store.reload()
+        let before = try db.vocabulary(), priorReviews = try db.reviewsToday()
+        let priorExam = try db.ieltsProgress()
+        try check(store.dueWords.map(\.id) == [dueID] && store.plannedReviewCount(at: Date()) == 9,
+                  "The mixed plan counts one due paper word, one due IELTS word, and seven available introductions")
+        store.openReview()
+        let group = store.queue.map(\.id)
+        let examIDs = Set(group.filter { store.ieltsCatalog[$0] != nil })
+        try check(group.count == 20 && Set(group).count == 20 && examIDs.count == 8 && group.contains(dueID),
+                  "A real bundled review group contains eight IELTS words and twelve distinct personal cards")
+        window.setContentSize(.init(width: 1100, height: 900))
+        window.contentView = NSHostingView(rootView: RootView(store: store).preferredColorScheme(.light))
+        guard let index = group.firstIndex(where: examIDs.contains) else { throw AppError.message("No IELTS cards") }
+        for _ in 0..<index { store.revealed = true; store.grade(.good) }
+        try check(store.currentCard?.id == dueEntry.id && store.reviewContext == dueEntry.example,
+                  "The due IELTS word opens with its own complete English example before new entries")
+        store.revealed = true
+        await settle()
+        let answer = try visibleText(in: snapshot("review-ielts-recognition"))
+        try check((answer.contains("隔离") || answer.contains("隔绝")) &&
+                  answer.contains("socialisolation") && answer.contains("用法与搭配") &&
+                  answer.contains("olderresidents") && answer.contains("社区中心"),
+                  "The revealed native card displays the Chinese meaning, English collocation, English example and example translation")
+        try await clickSpeech(expected: SpeechText.prepare(dueEntry.example))
+        store.setReviewMode(listening: true)
+        await settle()
+        let prompt = try visibleText(in: snapshot("review-ielts-listening"))
+        try check(!prompt.contains(dueEntry.word) && !store.revealed, "Listening hides the IELTS headword and its example")
+        try await clickSpeech(expected: dueEntry.word)
+        store.audio.stop()
+        store.revealed = true
+        store.route = .library
+        await settle()
+        store.openReview()
+        await settle()
+        try check(store.queue.map(\.id) == group && store.reviewIndex == index && store.listening && store.revealed &&
+                  store.reviewContext == dueEntry.example, "Navigation preserves a revealed IELTS listening card, its example and the mixed order")
+        for _ in index..<group.count { store.revealed = true; store.grade(.good) }
+        let scheduled = try db.vocabulary(), examProgress = try db.ieltsProgress()
+        try check(store.currentCard == nil && store.plannedReviewCount(at: Date()) == 0 && store.reviewedToday == priorReviews + 20,
+                  "All twenty ratings are logged and completing the mixed group exhausts the daily plan")
+        try check(scheduled.filter { $0.id != dueID } == before.filter { $0.id != dueID } &&
+                  scheduled.first(where: { $0.id == dueID })?.stage == 1,
+                  "The due personal word advances while all early personal cards retain their dates, stages and lapses")
+        try check(Set(examProgress.keys) == examIDs.union(priorExam.keys) &&
+                  examIDs.allSatisfy { (examProgress[$0]?.due ?? .distantPast) > Date() } &&
+                  examProgress[studied.id] == priorExam[studied.id],
+                  "Scheduled IELTS ratings persist without modifying other previously studied words")
+        await settle()
+        try activateContinuation()
+        await settle()
+        try check(store.reviewIsExtra && store.queue.count == 10 &&
+                  store.queue.filter { store.ieltsCatalog[$0.id] != nil }.count == 4 && store.listening,
+                  "The native continuation control opens a listening group of four IELTS words and six personal words")
+        for _ in store.queue { store.revealed = true; store.grade(.again) }
+        let reopened = AppStore()
+        try check(reopened.words == scheduled && reopened.reviewedToday == priorReviews + 30 &&
+                  reopened.plannedReviewCount(at: Date()) == 0 &&
+                  (try reopened.db?.ieltsProgress()) == examProgress,
+                  "After reopening, the ten extra ratings remain logged and both sources retain their scheduled dates")
+    }
+
     func run() async throws {
         UserDefaults.standard.set("system",forKey:"speechProvider")
-        store = AppStore(); store.layout.sidebarVisible = true
+        store = AppStore(ieltsCatalogURL: nil); store.layout.sidebarVisible = true
         try await sourceRepairChecks()
         try practiceChecks()
         let paper = Paper(id:"review-layout-fixture",title:"Synthetic review fixture",filename:"fixture.txt",kind:"WEB")
@@ -255,6 +410,8 @@ import SwiftUI
         try await clickSpeech(expected:fullSentence.text)
         try check(store.audio.playing && store.audio.currentText == fullSentence.text,"Saved sentence cards expose their own complete-source playback button")
         store.audio.stop(); store.stopReviewContext()
+        try await continuationChecks()
+        try await mixedPracticeChecks()
     }
     func finish(_ error: Error?) {
         store?.audio.stop(); store?.stopReviewContext()

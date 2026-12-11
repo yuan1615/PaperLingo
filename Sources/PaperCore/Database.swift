@@ -16,11 +16,17 @@ public final class Database {
         guard sqlite3_open(url.path, &handle) == SQLITE_OK else { throw StorageError.sqlite("无法打开数据库") }
         sqlite3_busy_timeout(handle, 5000)
         let version = try rows("PRAGMA user_version") { Int(sqlite3_column_int($0,0)) }.first ?? 0
-        guard version <= 6 else { throw StorageError.sqlite("数据库由更新版本创建，请使用新版 PaperLingo。") }
-        if existed && version < 6 {
+        guard version <= 7 else { throw StorageError.sqlite("数据库由更新版本创建，请使用新版 PaperLingo。") }
+        if existed && version < 7 {
             let directory=url.deletingLastPathComponent().appendingPathComponent("Backups")
             try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
-            let upgrade = version == 5 ? "v0.4.0" : (version < 4 ? "v0.2.2" : "v0.2.7")
+            let upgrade: String
+            switch version {
+            case 6: upgrade = "ielts"
+            case 5: upgrade = "v0.4.0"
+            case 4: upgrade = "v0.2.7"
+            default: upgrade = "v0.2.2"
+            }
             let target=directory.appendingPathComponent("library-before-\(upgrade)-\(UUID().uuidString).sqlite")
             try backup(to:target)
             migrationBackupURL=target
@@ -39,13 +45,20 @@ public final class Database {
         try migrateEvidenceSchema()
         try migrateResearchSchema()
         try migrateSpeakingPracticeSchema()
+        try exec("""
+            CREATE TABLE IF NOT EXISTS ielts_progress(
+                word_id TEXT PRIMARY KEY NOT NULL, stage INTEGER NOT NULL CHECK(stage >= 0),
+                lapses INTEGER NOT NULL CHECK(lapses >= 0), due REAL NOT NULL,
+                introduced REAL NOT NULL, last_reviewed REAL NOT NULL
+            );
+            """)
         if version < 4 {
             // Retired experiment/full-text caches are recoverable from the upgrade backup.
             // Papers, annotations, vocabulary and reading positions remain untouched.
             try exec("DELETE FROM paper_ledgers; DELETE FROM experiment_reviews; DELETE FROM research_cache; DELETE FROM paper_analysis_cache; DELETE FROM paper_chunks; DELETE FROM paper_text_status;")
             needsIndexCompaction = true
         }
-        try exec("PRAGMA user_version=6; COMMIT;")
+        try exec("PRAGMA user_version=7; COMMIT;")
         } catch { try? exec("ROLLBACK"); throw error }
         if needsIndexCompaction {
             // Reclaim the retired page vectors/FTS storage once. A concurrent
@@ -136,6 +149,14 @@ public final class Database {
     }
     public func review(_ word: Vocabulary, grade: Grade, mode: String, now: Date = Date()) throws {
         try review(wordID: word.id, grade: grade, mode: mode, now: now)
+    }
+
+    public func recordExtraPractice(_ word: Vocabulary, grade: Grade, listening: Bool, now: Date = Date()) throws {
+        try write("""
+            INSERT INTO reviews(word_id,grade,mode,created,next_due)
+            SELECT id, ?, ?, ?, due FROM vocabulary WHERE id=?
+            """, [grade.rawValue, listening ? "extra_listening" : "extra_recognition", now.timeIntervalSince1970, word.id])
+        guard sqlite3_changes(handle) == 1 else { throw StorageError.sqlite("这条生词已经移除。") }
     }
 
     func review(wordID: String, grade: Grade, mode: String, now: Date) throws {

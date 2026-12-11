@@ -168,7 +168,7 @@ private final class FeedbackResponse: URLProtocol {
         let socket = SpeakingSocket()
         let session = SpeakingSession(microphonePermission: { true }, makeAudio: { MockSpeakingAudio() }, workspaceNotifications: .init())
         let mock = OpenAIClient(apiKey: "synthetic-key", protocolClass: FeedbackResponse.self, realtimeSocket: { _ in socket })
-        let store = AppStore(speakingSession: session, onlineClient: { mock })
+        let store = AppStore(speakingSession: session, ieltsCatalogURL: nil, onlineClient: { mock })
         guard let db = store.db else { throw AppError.message("Cannot open isolated database") }
         let window = NSWindow(contentRect: .init(x: 30, y: 30, width: 860, height: 620),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -270,7 +270,7 @@ private final class FeedbackResponse: URLProtocol {
         let keyboardSession = SpeakingSession(microphonePermission: { fatalError("Keyboard requested microphone access") },
             makeAudio: { MockSpeakingAudio() }, workspaceNotifications: .init())
         let keyboardClient = OpenAIClient(apiKey: "synthetic-key", protocolClass: FeedbackResponse.self, realtimeSocket: { _ in keyboardSocket })
-        let keyboardStore = AppStore(speakingSession: keyboardSession, onlineClient: { keyboardClient })
+        let keyboardStore = AppStore(speakingSession: keyboardSession, ieltsCatalogURL: nil, onlineClient: { keyboardClient })
         keyboardStore.openSpeaking()
         keyboardStore.changeSpeakingMode(.free)
         UserDefaults.standard.set("keyboard", forKey: "speakingInputMode")

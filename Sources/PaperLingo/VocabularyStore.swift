@@ -27,6 +27,9 @@ extension AppStore {
         if !analysisOnline,!value.generatedOnline,let digest=engines.modelDigests[ResearchModels.analysis],value.model != ResearchModels.analysis+"@"+digest {return nil}
         return value
     }
+    func vocabularyMeaning(for word: Vocabulary) -> String {
+        explanation(for: word)?.content.meaning ?? word.translation
+    }
     func showWordDetails(_ word:Vocabulary,force:Bool=false) {
         // Browsing and filtering must not replace a batch with a single-word request.
         if batchingWordExplanations {expandedWordID=word.id;return}

@@ -8,6 +8,7 @@ QA_DIR="$(mktemp -d "$PROJECT_ROOT/.test-output/review-ui.XXXXXX")"
 QA_APP="$QA_DIR/ReviewChecks.app"
 mkdir -p "$QA_APP/Contents/MacOS" "$QA_APP/Contents/Resources/engine" "$QA_DIR/data"
 cp engine/server.py engine/rerank.py "$QA_APP/Contents/Resources/engine/"
+cp -R Resources/IELTS "$QA_APP/Contents/Resources/IELTS"
 python3 - "$PROJECT_ROOT" "$QA_DIR" "$QA_APP" <<'PY'
 import hashlib, io, json, os, plistlib, sys, uuid, wave
 from pathlib import Path

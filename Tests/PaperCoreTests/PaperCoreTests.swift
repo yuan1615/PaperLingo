@@ -315,7 +315,10 @@ let voiceSuite=SpeechVoiceTests()
 let practiceSuite=PracticeQueueTests()
 let readingSuite=ReadingTextTests()
 let speakingSuite = SpeakingPracticeTests()
+let ieltsSuite = IELTSProgressTests()
 let checks:[(String,() throws -> Void)] = [
+    ("IELTS migration, extra ratings and persistent schedules", ieltsSuite.testPersistenceAndMigration),
+    ("IELTS catalog validates completeness and unique card identities", ieltsSuite.testCatalogRejectsMalformedOrDuplicateWords),
     ("Speaking modes and bounded source material", speakingSuite.testSourcesAndModes),
     ("Speaking expressions and explicit vocabulary reviews", speakingSuite.testSaveEditAndReview),
     ("Speaking migration from v0.3.1", speakingSuite.testSchemaFiveUpgrade),
@@ -327,6 +330,9 @@ let checks:[(String,() throws -> Void)] = [
     ("Practice queue eligibility, uniqueness and cap",practiceSuite.testEligibilityUniquenessAndCap),
     ("Practice sampling variety and previous-order avoidance",practiceSuite.testVariedSamplingAndPreviousOrder),
     ("Unfamiliar-card sampling probability",practiceSuite.testUnfamiliarCardsHaveHigherSamplingProbability),
+    ("Extra practice rotates through the whole vocabulary", practiceSuite.testExtraPracticeIncludesFutureCardsAndRotates),
+    ("Mixed IELTS and paper groups use both quotas and prioritize due cards", practiceSuite.testMixedReviewCompositionAndPriority),
+    ("Mixed practice handles small libraries and overlapping expressions", practiceSuite.testMixedPracticeShortagesAndOverlap),
     ("Reference voice catalog and fixed selection",voiceSuite.testCatalogFixedSelection),
     ("Reference audio integrity and path confinement",voiceSuite.testRejectChangedAudioAndOutwardSymlinks),
     ("Unambiguous voice identifiers and reference text",voiceSuite.testRejectAmbiguousOrMissingReferenceText),
