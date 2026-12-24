@@ -1,0 +1,245 @@
+import AppKit
+import Foundation
+import PaperCore
+
+struct PodcastEpisode: Codable, Identifiable {
+    let source: PodcastSource
+    let added: Date
+    let duration: Double
+    let audioExtension: String
+    let captions: [PodcastCaption]
+    var parts: [PodcastPart]
+    var id: String { source.id }
+    var completed: Int { parts.filter { $0.transcript != nil }.count }
+    var hasText: Bool { parts.contains { !($0.transcript ?? "").isEmpty } }
+    var finished: Bool { completed == parts.count && hasText }
+    var paper: Paper {
+        Paper(id: "podcast:" + id, title: source.title, filename: "", kind: "PODCAST",
+              source: source.pageURL.absoluteString, added: added)
+    }
+
+    func article(useCaptions: Bool) -> [PodcastBlock] {
+        parts.compactMap { part in
+            let text: String
+            if useCaptions {
+                text = captions.filter { $0.start >= part.mediaStart && $0.start < part.mediaEnd }
+                    .map(\.text).joined(separator: "\n")
+            } else {
+                guard let transcript = part.transcript else { return nil }
+                text = transcript
+            }
+            return PodcastBlock(start: part.start, heading: part.heading, paragraphs: PodcastArticle.paragraphs(text))
+        }
+    }
+}
+
+struct PodcastBlock: Equatable {
+    let start: Double
+    let heading: String?
+    let paragraphs: [String]
+}
+
+@MainActor final class PodcastLibrary: ObservableObject {
+    @Published private(set) var episodes: [PodcastEpisode] = []
+    @Published private(set) var selectedID: String?
+    @Published private(set) var status = ""
+    @Published private(set) var fraction = 0.0
+    @Published private(set) var busy = false
+    @Published var message: String?
+    @Published var useCaptions = false
+    @Published var link = ""
+    let playback = PodcastPlayback()
+    private let directory: URL
+    private let client: () throws -> OpenAIClient
+    private var job: Task<Void, Never>?
+    private let files = FileManager.default
+    var current: PodcastEpisode? { episodes.first { $0.id == selectedID } }
+
+    init(directory: URL, client: @escaping () throws -> OpenAIClient) {
+        self.directory = directory.appendingPathComponent("Podcasts", isDirectory: true)
+        self.client = client
+        let folders = (try? files.contentsOfDirectory(at: self.directory, includingPropertiesForKeys: nil,
+                                                        options: .skipsHiddenFiles)) ?? []
+        for url in folders where Self.validID(url.lastPathComponent) {
+            do {
+                let data = try Data(contentsOf: url.appendingPathComponent("episode.json"))
+                let entry = try JSONDecoder().decode(PodcastEpisode.self, from: data)
+                guard entry.id == url.lastPathComponent, Self.extensions.contains(entry.audioExtension),
+                      entry.duration > 0, !entry.parts.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+                episodes.append(entry)
+            } catch {
+                message = "有一集资料无法读取，原文件仍保存在播客目录。"
+            }
+        }
+        episodes.sort { $0.added > $1.added }
+        let last = UserDefaults.standard.string(forKey: "podcastLastEpisode")
+        selectedID = episodes.first { $0.id == last }?.id ?? episodes.first?.id
+        useCaptions = current.map { !$0.hasText && !$0.captions.isEmpty } ?? false
+    }
+
+    private static let extensions: Set<String> = ["mp3", "m4a", "mp4", "aac", "wav"]
+    private static func validID(_ id: String) -> Bool {
+        (1...18).contains(id.utf8.count) && id.utf8.allSatisfy { (48...57).contains($0) }
+    }
+    private func folder(_ id: String) -> URL { directory.appendingPathComponent(id, isDirectory: true) }
+    func audioURL(_ entry: PodcastEpisode) -> URL {
+        folder(entry.id).appendingPathComponent("audio." + entry.audioExtension)
+    }
+
+    func select(_ id: String) {
+        guard !busy || id == selectedID, let episode = episodes.first(where: { $0.id == id }) else { return }
+        if selectedID != id {
+            playback.close()
+            selectedID = id
+            message = nil
+        }
+        useCaptions = !episode.hasText && !episode.captions.isEmpty
+        UserDefaults.standard.set(id, forKey: "podcastLastEpisode")
+        preparePlayer()
+    }
+    func preparePlayer() {
+        guard let episode = current else { return }
+        playback.prepare(file: audioURL(episode), id: episode.id, duration: episode.duration)
+    }
+
+    func importLink(_ raw: String, transcribe: Bool = false) {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !busy else { return }
+        link = value
+        run("正在查找单集…") { [self] in
+            let existing = episodes.first { $0.source.pageURL.absoluteString == value }
+            let source: PodcastSource
+            if let existing { source = existing.source }
+            else { source = try await PodcastResolver.resolve(value) }
+            try Task.checkCancellation()
+            guard Self.validID(source.id) else { throw AppError.message("无效的单集编号。") }
+            if let other = episodes.first(where: { $0.id == source.id }) {
+                if !files.fileExists(atPath: audioURL(other).path) {
+                    status = "正在恢复本机音频…"
+                    try await acquire(source, destination: audioURL(other))
+                    playback.close()
+                }
+            } else {
+                try await addEpisode(source)
+            }
+            playback.close()
+            selectedID = source.id
+            select(source.id)
+            link = ""
+            if transcribe { try await transcribeRemaining() }
+        }
+    }
+
+    private func acquire(_ source: PodcastSource, destination: URL) async throws {
+        if let local = try await Task.detached(priority: .userInitiated, operation: {
+            guard let original = PodcastLocalLibrary.localAudio(for: source.id) else { return nil as URL? }
+            try FileManager.default.copyItem(at: original, to: destination)
+            return destination
+        }).value {
+            do {
+                _ = try await PodcastAudio.duration(of: local)
+                return
+            } catch {
+                try? files.removeItem(at: local)
+                try Task.checkCancellation()
+            }
+        }
+        status = "正在下载原声…"
+        try await PodcastAudio.download(source.audioURL, to: destination) { [weak self] value in
+            Task { @MainActor in
+                guard let self, self.status == "正在下载原声…" else { return }
+                self.fraction = value
+            }
+        }
+    }
+
+    private func addEpisode(_ source: PodcastSource) async throws {
+        let final = folder(source.id)
+        guard !files.fileExists(atPath: final.path) else { throw AppError.message("该集的本地目录已存在，请检查播客资料。") }
+        let staging = directory.appendingPathComponent(".import-" + UUID().uuidString)
+        try files.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: staging) }
+        let ext = source.audioURL.pathExtension.lowercased()
+        let audioExtension = Self.extensions.contains(ext) ? ext : "mp3"
+        let file = staging.appendingPathComponent("audio." + audioExtension)
+        status = "正在准备本机音频…"
+        try await acquire(source, destination: file)
+        let duration = try await PodcastAudio.duration(of: file)
+        let captions = await Task.detached(priority: .utility) {
+            PodcastLocalLibrary.captions(for: source.id)
+        }.value
+        try Task.checkCancellation()
+        let planned = PodcastArticle.parts(description: source.episodeDescription, duration: duration)
+        let targets = planned.dropFirst().map(\.start)
+        let pauses = try await PodcastAudio.speechBreaks(file: file, targets: targets)
+        let parts = PodcastArticle.parts(description: source.episodeDescription, duration: duration,
+                                         breaks: pauses)
+        guard !parts.isEmpty else { throw AppError.message("单集音频时长无效或超过 24 小时。") }
+        let episode = PodcastEpisode(source: source, added: Date(), duration: duration,
+                                     audioExtension: audioExtension, captions: captions, parts: parts)
+        try JSONEncoder().encode(episode).write(to: staging.appendingPathComponent("episode.json"), options: .atomic)
+        try files.moveItem(at: staging, to: final)
+        episodes.insert(episode, at: 0)
+    }
+
+    func transcribe() {
+        guard !busy, current != nil else { return }
+        run("正在准备转录…") { [self] in try await transcribeRemaining() }
+    }
+
+    private func transcribeRemaining() async throws {
+        guard var entry = current, !entry.finished else { return }
+        status = "正在读取钥匙串…"
+        let api = try client()
+        let file = audioURL(entry)
+        if !entry.hasText && entry.completed == entry.parts.count {
+            for index in entry.parts.indices { entry.parts[index].transcript = nil }
+        }
+        for index in entry.parts.indices where entry.parts[index].transcript == nil {
+            try Task.checkCancellation()
+            let part = entry.parts[index]
+            status = "OpenAI 正在转录 · \(index + 1) / \(entry.parts.count)"
+            fraction = Double(index) / Double(entry.parts.count)
+            let audio = try await PodcastAudio.chunk(file: file, start: part.mediaStart, end: part.mediaEnd)
+            let context = [entry.source.show, entry.source.title, part.heading].compactMap { $0 }.joined(separator: ". ")
+            let result = try await api.transcribePodcast(audio: audio, filename: "podcast.m4a",
+                                                       prompt: String(context.prefix(500)))
+            entry.parts[index].transcript = result
+            try save(entry)
+            if !result.isEmpty && entry.completed == 1 { useCaptions = false }
+        }
+        guard entry.hasText else { throw AppError.message("没有识别到可用的对白，请检查原声后重试。") }
+        useCaptions = false
+    }
+
+    private func save(_ episode: PodcastEpisode) throws {
+        let file = folder(episode.id).appendingPathComponent("episode.json")
+        try JSONEncoder().encode(episode).write(to: file, options: .atomic)
+        if let index = episodes.firstIndex(where: { $0.id == episode.id }) { episodes[index] = episode }
+    }
+
+    private func run(_ label: String, operation: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        message = nil
+        status = label
+        fraction = 0
+        job = Task {
+            defer { busy = false; status = ""; fraction = 0; job = nil }
+            do { try await operation() }
+            catch { if !Task.isCancelled { message = error.localizedDescription } }
+        }
+    }
+
+    func cancel() { job?.cancel() }
+    func removeCurrent() {
+        guard let episode = current, !busy else { return }
+        playback.close()
+        do {
+            try files.trashItem(at: folder(episode.id), resultingItemURL: nil)
+            episodes.removeAll { $0.id == episode.id }
+            selectedID = nil
+            if let next = episodes.first { select(next.id) }
+        } catch { message = error.localizedDescription }
+    }
+}

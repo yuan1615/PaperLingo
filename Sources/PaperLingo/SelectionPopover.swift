@@ -91,7 +91,7 @@ import SwiftUI
         }
     }
     func show(anchoredTo rect: NSRect) {
-        guard let view = sourceView, view.window != nil, store.route == .reading, !store.selection.isEmpty,
+        guard let view = sourceView, view.window != nil, (store.route == .reading || store.route == .podcasts), !store.selection.isEmpty,
               NSEvent.pressedMouseButtons & 1 == 0 else { return }
         let anchor = rect.insetBy(dx: -3, dy: -3).intersection(view.visibleRect)
         guard !anchor.isNull, anchor.width > 0, anchor.height > 0 else { dismiss(); return }
@@ -129,15 +129,16 @@ private struct SelectionActionPopover: View {
                 Button { Task { await store.translate() } } label: {
                     Label(store.translating ? "翻译中…" : "翻译", systemImage: "character.bubble")
                 }.disabled(store.translating || store.translationBlocked || store.selection.count > 4000)
-                Button { store.audio.speak(store.selection) } label: { Label("朗读", systemImage: "speaker.wave.2") }
+                Button { if store.route == .podcasts { store.podcasts.playback.pause() }; store.audio.speak(store.selection) } label: { Label("朗读", systemImage: "speaker.wave.2") }
                 Menu {
-                    Button("慢速朗读") { store.audio.speak(store.selection, slow: true) }
+                    Button("慢速朗读") { if store.route == .podcasts { store.podcasts.playback.pause() }; store.audio.speak(store.selection, slow: true) }
                     Button("翻译所在句") {
                         let sentence = store.context
                         store.updateSelection(sentence, context: sentence, page: store.selectedPage)
                         Task { await store.translate() }
                     }.disabled(store.context.isEmpty || store.context == store.selection || store.context.count > 4000 || store.translating || store.translationBlocked)
                     Divider()
+                    if store.route == .reading {
                     Button("用这段原文练口语") {
                         guard let paper = store.selectedPaper else { return }
                         store.openSpeaking(paper: paper, excerpt: store.selection, page: store.selectedPage)
@@ -146,6 +147,7 @@ private struct SelectionActionPopover: View {
                     Button("保存选区到笔记") {
                         dismiss()
                         if let paper = store.selectedPaper { store.newNote(paper, fromSelection: true) }
+                    }
                     }
                     Button("复制原文") {
                         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(store.selection, forType: .string)

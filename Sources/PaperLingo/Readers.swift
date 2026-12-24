@@ -99,6 +99,8 @@ struct TextReader: NSViewRepresentable {
     @ObservedObject var store:AppStore
     let fontSize:CGFloat
     let search:String
+    var podcast: PodcastDocument?
+    var jump: PodcastJump?
     func makeCoordinator() -> Coordinator { Coordinator(store:store) }
     func makeNSView(context:Context) -> NSScrollView {
         let scroll=NSScrollView(); scroll.hasVerticalScroller=true; scroll.drawsBackground=false
@@ -107,6 +109,11 @@ struct TextReader: NSViewRepresentable {
         view.autoresizingMask=[.width]; view.isVerticallyResizable=true; view.isHorizontallyResizable=false
         view.textContainer?.widthTracksTextView=true; view.textContainer?.lineFragmentPadding=0
         view.delegate=context.coordinator; scroll.documentView=view
+        if podcast != nil {
+            view.linkTextAttributes = [.foregroundColor: NSColor(red:0.18,green:0.40,blue:0.30,alpha:1),
+                                       .underlineStyle: NSUnderlineStyle.single.rawValue]
+            view.textContainerInset = NSSize(width:32, height:24)
+        }
         context.coordinator.view=view; update(view,coordinator:context.coordinator)
         // Anchor to the viewport, not the scrolling text document. The result
         // stays on screen while the reader continues through the article.
@@ -123,10 +130,24 @@ struct TextReader: NSViewRepresentable {
     }
     private func update(_ view:NSTextView,coordinator:Coordinator) {
         if coordinator.text != text || coordinator.fontSize != fontSize {
+            let appending = podcast != nil && !coordinator.text.isEmpty && text.hasPrefix(coordinator.text)
+            let selection = view.selectedRange()
+            let origin = view.enclosingScrollView?.contentView.bounds.origin
+            coordinator.marks = podcast?.marks ?? []
             coordinator.text=text; coordinator.fontSize=fontSize
             let paragraph=NSMutableParagraphStyle(); paragraph.lineSpacing=10; paragraph.paragraphSpacing=18
             view.textStorage?.setAttributedString(NSAttributedString(string:text,attributes:[.font:NSFont(name:"Georgia",size:fontSize) ?? NSFont.systemFont(ofSize:fontSize),.foregroundColor:NSColor(red:0.16,green:0.20,blue:0.18,alpha:1),.paragraphStyle:paragraph]))
-            view.scrollToBeginningOfDocument(nil)
+            if let storage = view.textStorage { podcast?.applyStyle(to: storage, size: fontSize) }
+            if appending, let origin {
+                view.setSelectedRange(selection)
+                view.enclosingScrollView?.contentView.scroll(to: origin)
+            } else { view.scrollToBeginningOfDocument(nil) }
+        }
+        if let jump, jump != coordinator.jump,
+           let mark = coordinator.marks.last(where: { $0.time <= jump.time }) {
+            coordinator.jump = jump
+            view.scrollRangeToVisible(mark.range)
+            view.showFindIndicator(for: mark.range)
         }
         if coordinator.query != search {
             coordinator.query=search
@@ -140,6 +161,16 @@ struct TextReader: NSViewRepresentable {
         let store:AppStore
         weak var view:NSTextView?
         var text="",query=""
+        var marks: [PodcastDocument.Mark] = []
+        var jump: PodcastJump?
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            guard store.route == .podcasts,
+                  let mark = marks.first(where: { NSLocationInRange(charIndex, $0.range) }) else { return false }
+            store.audio.stop()
+            store.podcasts.playback.seek(mark.time)
+            store.podcasts.playback.play()
+            return true
+        }
         var fontSize:CGFloat=0
         var selectionTask:Task<Void,Never>?
         let selectionPopover: SelectionPopoverController
@@ -150,7 +181,7 @@ struct TextReader: NSViewRepresentable {
         func updateSelection() {
             selectionTask?.cancel()
             if NSEvent.pressedMouseButtons & 1 != 0 { selectionPopover.dismiss(); return }
-            let paperID=store.selectedPaperID
+            let paperID=store.readingSource?.id
             selectionTask=Task { [weak self] in
                 try? await Task.sleep(for:.milliseconds(120))
                 guard !Task.isCancelled,let self,let view=self.view else {return}
@@ -161,8 +192,9 @@ struct TextReader: NSViewRepresentable {
                 let selected=String(source[range])
                 let context=await Task.detached(priority:.userInitiated) {TextTools.context(in:source,range:selectedRange)}.value
                 guard !Task.isCancelled,self.view?.selectedRange()==selectedRange,
-                      self.store.route == .reading,self.store.selectedPaperID == paperID else {return}
-                self.store.updateSelection(selected,context:context,page:0)
+                      [.reading, .podcasts].contains(self.store.route), self.store.readingSource?.id == paperID else {return}
+                let seconds = self.marks.last { $0.range.location <= selectedRange.location }?.time ?? 0
+                self.store.updateSelection(selected,context:context,page:Int(seconds))
                 if let manager = view.layoutManager, let container = view.textContainer {
                     let glyphs = manager.glyphRange(forCharacterRange: selectedRange, actualCharacterRange: nil)
                     guard glyphs.length > 0 else { return }

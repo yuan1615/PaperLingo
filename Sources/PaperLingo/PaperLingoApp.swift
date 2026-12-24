@@ -19,6 +19,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterD
         // SwiftUI subscriptions may already be gone when AppKit terminates.
         // Signal the owned engines synchronously before the app exits.
         store?.shuttingDown=true
+        store?.podcasts.cancel()
+        store?.podcasts.playback.close()
         store?.researchTask?.cancel();store?.searchTask?.cancel()
         store?.cancelWordExplanation()
         store?.stopReviewContext()
@@ -65,6 +67,13 @@ struct PaperLingoApp:App {
                 .onReceive(NotificationCenter.default.publisher(for:.openReview)) { event in store.openReview(listening:event.userInfo?["listening"] as? Bool ?? false);AppDelegate.pendingListening=nil }
                 .task {
                     delegate.store=store
+                    let arguments = CommandLine.arguments
+                    if !store.handledPodcastLaunch, let index = arguments.firstIndex(of: "--import-podcast"),
+                       arguments.indices.contains(index + 1) {
+                        store.handledPodcastLaunch = true
+                        store.route = .podcasts
+                        store.podcasts.importLink(arguments[index + 1], transcribe: arguments.contains("--transcribe-podcast"))
+                    }
                     if let listening=AppDelegate.pendingListening {AppDelegate.pendingListening=nil;store.openReview(listening:listening)}
                     if store.engines.bundled || FileManager.default.isExecutableFile(atPath: store.engines.runtime.appendingPathComponent("bin/ollama").path) {
                         await store.engines.start()
@@ -92,9 +101,10 @@ struct PaperLingoApp:App {
                 Button("显示 / 收起学习助手") {store.layout.assistantVisible.toggle();store.layout.focused=false}.keyboardShortcut("i",modifiers:[.command,.option])
             }
             CommandMenu("学习") {
+                Button("播客精听") { store.route = .podcasts }.keyboardShortcut("b", modifiers: [.command, .shift])
                 Button("口语练习") { store.openSpeaking() }.keyboardShortcut("p", modifiers: [.command, .shift])
                 Button("翻译选区") { Task { await store.translate() } }.keyboardShortcut("d")
-                Button("朗读选区") { store.audio.speak(store.selection) }.keyboardShortcut("l").disabled(store.route == .speaking)
+                Button("朗读选区") { if store.route == .podcasts { store.podcasts.playback.pause() }; store.audio.speak(store.selection) }.keyboardShortcut("l").disabled(store.route == .speaking)
                 Button("停止朗读") { store.audio.stop() }.keyboardShortcut(".")
                 Button("今日练习") { store.openReview() }.keyboardShortcut("r")
             }

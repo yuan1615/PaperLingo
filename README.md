@@ -4,9 +4,9 @@
 
 # PaperLingo
 
-**在真实英文论文阅读中学习英语的 macOS 原生应用。**
+**在 Mac 上读英文论文、精听播客、积累生词和练习口语。**
 
-Read papers, learn vocabulary in context, and practise English with a voice coach on your Mac.
+Read papers, listen to podcasts with transcripts, and practise English with a voice coach on your Mac.
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-M%20series-blue)
@@ -17,11 +17,11 @@ PaperLingo 将 PDF 与网页阅读、选词翻译、英文发音和间隔复习�
 
 首次安装默认使用本地服务。在「设置 → 模型服务」可分别设置翻译、摘要与生词讲解、朗读。每台 Mac 会记住自己的选择，重启后仍然生效。
 
-[每日练习与加练](#每日练习与加练) · [2,000 个雅思词的来源](#ielts-words) · [键盘提问与语音回答](#keyboard-practice) · [Mac 口语练习](#v040-mac-口语练习) · [模型更新](#v031-模型更新) · [PDF 摘要对照](#pdf-摘要范围) · [快速开始](#快速开始) · [使用方式](#使用方式) · [项目架构](#项目架构) · [开发指南](docs/DEVELOPMENT.md) · [离线打包](docs/DISTRIBUTION.md) · [变更记录](CHANGELOG.md)
+[播客精听](#播客精听) · [每日练习与加练](#每日练习与加练) · [2,000 个雅思词的来源](#ielts-words) · [键盘提问与语音回答](#keyboard-practice) · [Mac 口语练习](#v040-mac-口语练习) · [模型更新](#v031-模型更新) · [PDF 摘要对照](#pdf-摘要范围) · [快速开始](#快速开始) · [使用方式](#使用方式) · [项目架构](#项目架构) · [开发指南](docs/DEVELOPMENT.md) · [离线打包](docs/DISTRIBUTION.md) · [变更记录](CHANGELOG.md)
 
 ## v0.4.0 Mac 口语练习
 
-本版为 **v0.4.0 构建 23**。三种口语主题都支持你打字或用麦克风发言，由 OpenAI Realtime 用语音回答。只用在线口语练习时，构建并打开 App 即可，本地模型为可选安装项。
+本版为 **v0.4.0 构建 24**。三种口语主题都支持你打字或用麦克风发言，由 OpenAI Realtime 用语音回答。只用在线口语练习时，构建并打开 App 即可，本地模型为可选安装项。
 
 <a id="keyboard-practice"></a>
 
@@ -84,6 +84,7 @@ PaperLingo 将 PDF 与网页阅读、选词翻译、英文发音和间隔复习�
 | 功能 | 行为 |
 | --- | --- |
 | 论文阅读 | 导入本地 PDF 或 HTTP(S) 链接，保留 PDF 图表、公式与双栏版式；保存阅读位置 |
+| [播客精听](#播客精听) | 导入 Apple 播客单集，按章节回听原声，使用本机字幕或 OpenAI 转录文章，选词查译并导出 Markdown |
 | 选词与选句翻译 | 选区旁弹出翻译、朗读和更多操作，译文就地显示；保留所在句、论文来源与页码 |
 | 朗读 | OmniVoice 私人参考音色、macOS 系统语音或 OpenAI 内置音色。支持分段、慢速、固定音色并清理数字引用与重复缩写 |
 | 渐进朗读 | 长文本分段推理，首段完成即返回并播放，后续片段按序进入队列 |
@@ -106,6 +107,8 @@ PaperLingo 将 PDF 与网页阅读、选词翻译、英文发音和间隔复习�
 - 首次下载模型和导入网页需要联网；本地 PDF、翻译、发音与复习可离线使用。
 
 ## 快速开始
+
+<a id="openai-setup"></a>
 
 ### 配置 OpenAI（可选）
 
@@ -167,6 +170,24 @@ open dist/PaperLingo.app
 
 本地词语讲解复用已有 Qwen3.6 27B，不新增模型下载。关闭思考模式，约 100–180 字，长原句只取选词附近最多约 1,200 字符。讲解让位于翻译、朗读、论文整理和语义检索，单次模型请求最多 45 秒。连续批量处理复用已加载模型，完成、取消或被前台任务打断时卸载；仍在生词本时，被打断的批量任务在前台空闲后继续。进入今日练习不触发新讲解。首次升级到数据库 schema 5 会先保存一致备份，再增加独立讲解缓存，不重写词条翻译、查阅次数或评分。
 
+### 播客精听
+
+**只想听原声或看已有字幕，无需 API Key。** 首次导入需联网。导入后可离线播放，并阅读已经保存在 Mac 上的文字。
+
+1. **导入单集。** 在 Apple 播客中分享具体的一集，复制带有 `i=` 单集编号的链接。打开侧栏「播客精听」（`⇧⌘B`），粘贴链接并点「导入单集」。也可用「导入链接」（`⇧⌘O`）。节目主页缺少单集编号，请从单集的分享菜单复制链接。
+2. **收听和回放。** 在「我的播客」切换单集。可拖动进度条、前后跳 15 秒或以 0.75–2 倍速播放，进度自动保存。点「章节」或正文中的时间可从对应片段开头回听。读到别处时，点定位按钮回到正在播放的片段。
+3. **边听边读。** 如果 Mac 上有这集可读取的 Apple 播客字幕，可直接选择「本机字幕」。需要生成文章时，按下方步骤转录。两份文字都可用时，可随时在「本机字幕」与「OpenAI」之间切换。
+4. **积累生词。** 选中单词、短语或句子即可翻译或朗读。成功查译的单词和短语自动进入生词本，整句可点「加入复习」。在生词本点「回到播客 →」可定位到原声片段。
+5. **导出文章。** 点右上角「… → 导出文章…」，把当前选中的文字版本保存为 Markdown，包含单集标题、原链接、文字来源和带时间的分段。转录过程中也能导出已完成的部分，完整文章请等转录结束后再导出。
+
+#### 用 OpenAI 转录为文章
+
+在「设置 → 模型服务」中[保存 OpenAI API Key](#openai-setup)，回到单集点「转录为文章」。PaperLingo 根据节目章节划分音频，长章节再按约 5 分钟一段拆分，尽量在停顿处切开。每段识别后立即保存，正文按自然句分段排版。中断后点「继续转录」，跳过已保存的片段。
+
+**发送范围与费用**　单独导入不会启动转录。点击转录后，App 将分段音频及可用的节目名、单集标题和章节标题发给 OpenAI 的 `gpt-transcribe`，按 API 用量计费。选区翻译和朗读沿用各自在「模型服务」中的设置。[OpenAI 文件转录说明](https://developers.openai.com/api/docs/guides/speech-to-text/)
+
+**音频来源与清理**　App 优先读取 Apple 播客已下载到这台 Mac 的单集音频。若本机没有可用副本，需有发布方提供的公开 HTTPS 音频地址，单集下载上限为 512 MB。点「… → 移除本机副本…」会将 PaperLingo 保存的该集音频和文字移到废纸篓，保留 Apple 播客中的原件和已另存的 Markdown。
+
 ### 每日练习与加练
 
 「今日练习」的认词和听力共用同一组卡片。两边词量充足时，**40% 来自内置雅思词库，60% 来自你的个人论文词汇**。每组按 5 张一段排列，每段的 2 张雅思卡和 3 张个人卡随机穿插。页面顶部显示本组实际抽到的两类词数。
@@ -197,7 +218,8 @@ open dist/PaperLingo.app
 | 快捷键 | 操作 |
 | --- | --- |
 | `⌘O` | 导入 PDF |
-| `⇧⌘O` | 导入链接 |
+| `⇧⌘O` | 导入论文、网页或 Apple 播客单集链接 |
+| `⇧⌘B` | 打开播客精听 |
 | `⇧⌘F` | 进入 / 退出专注阅读 |
 | `Esc` | 先收起选区弹层；无弹层时退出专注阅读 |
 | `⌥⌘S` | 显示 / 收起论文库 |
@@ -216,6 +238,8 @@ open dist/PaperLingo.app
 flowchart TD
     Reader[SwiftUI / AppKit 阅读空间] --> PDF[PDFKit / 网页正文]
     Reader --> Store[PaperCore / SQLite 词库与复习]
+    Podcast[播客精听 / 本机音频与字幕] --> Store
+    Podcast --> Transcription[可选 OpenAI / 分段转录]
     Reader --> Cloud[可选 OpenAI / 翻译、词语讲解、朗读]
     Store --> Practice[口语练习 / 键盘或麦克风输入]
     Practice <--> Realtime[OpenAI Realtime / 语音回复与字幕]
@@ -262,9 +286,13 @@ docs/                     产品设计、开发、分发与验收记录
 | 内容 | 位置 |
 | --- | --- |
 | 论文、词库、查询与复习记录 | `~/Library/Application Support/PaperLingo/` |
+| 播客音频、字幕与转录文章 | `~/Library/Application Support/PaperLingo/Podcasts/`，导出的 Markdown 另存到你选择的位置 |
+| OpenAI API Key | 这台 Mac 的登录钥匙串，禁止同步 |
 | 开发版模型、Python、日志和音频缓存 | 项目 `.runtime/` |
 | 离线安装版模型与运行环境 | `PaperLingo.app/Contents/Resources/Runtime/` |
 | 离线安装版可写日志与缓存 | `~/Library/Application Support/PaperLingo/Engine/` |
+
+从源码开发时，请将私人导出文件保存在仓库外或已忽略的 `Podcasts/` 目录。其他目录中的 Markdown 仍可被 Git 跟踪。
 
 本地模式在 Mac 上推理。启用某项在线服务后，App 通过 HTTPS 或加密 WebSocket 直接请求 `api.openai.com`，拒绝重定向。在线生词讲解需要点击生成或批量补全。在线请求失败时显示原因，由用户决定是否重试或切换服务。
 
@@ -292,6 +320,7 @@ bash scripts/build-app.sh
 
 ## 当前边界
 
+- 播客转录中的人名、术语和多人重叠发言可能有误。时间链接定位到片段开头，便于回听核对，不提供逐词时间戳。
 - 本地划选与本地摘要需要 PDF 文字层。OpenAI 全文摘要可以读页面图像与表格，效果受清晰度和模型上下文上限影响。关键数值请对照 PDF 核实。
 - 网页提取适用于静态正文；登录墙、反爬或动态网页可先由浏览器打印为 PDF。
 - 三页摘要刻意省略后文细节；AI 可能误解作者主张，重要结论、数值与限定条件应回到原文核对。

@@ -28,7 +28,7 @@ struct RootView:View {
     var body:some View {
         GeometryReader { geometry in
         let sidebarWidth = store.route == .library ? 190.0 : min(222.0,max(184.0,geometry.size.width * 0.17))
-        let compactChrome = store.route == .library || store.route == .speaking || (store.route == .reading && store.selectedPaper != nil)
+        let compactChrome = store.route == .podcasts || store.route == .library || store.route == .speaking || (store.route == .reading && store.selectedPaper != nil)
         let sidebarShown = layout.sidebarVisible && !(layout.focused && store.route == .reading)
         HStack(spacing:0) {
             Sidebar(store:store).frame(width:sidebarWidth).frame(width:sidebarShown ? sidebarWidth : 0).clipped().allowsHitTesting(sidebarShown).accessibilityHidden(!sidebarShown)
@@ -45,6 +45,7 @@ struct RootView:View {
                 Group {
                     switch store.route {
                     case .reading: ReadingSpace(store:store)
+                    case .podcasts: PodcastScreen(store:store, library:store.podcasts)
                     case .library: ResearchLibraryScreen(store:store)
                     case .vocabulary: VocabularyScreen(store:store)
                     case .review: ReviewScreen(store:store)
@@ -93,12 +94,13 @@ struct Sidebar:View {
             }.padding(.top,42).padding(.bottom,35).padding(.horizontal,22)
             VStack(spacing:7) {
                 nav(.reading,icon:"doc.text.magnifyingglass",count:nil)
+                nav(.podcasts,icon:"headphones",count:nil)
                 nav(.library,icon:"books.vertical",count:store.papers.count)
                 nav(.vocabulary,icon:"square.stack",count:store.words.count)
                 nav(.review,icon:"sun.max",count:store.plannedReviewCount(at:Date()))
                 nav(.speaking,icon:"waveform.and.mic",count:nil)
             }.padding(.horizontal,13)
-            if store.route != .library {
+            if store.route != .library && store.route != .podcasts {
             HStack { Text("我的论文").font(.system(size:10,weight:.semibold)).foregroundStyle(Palette.muted); Spacer(); Button { store.choosePDF() } label:{ Image(systemName:"plus").font(.system(size:13)) }.buttonStyle(ReadingButtonStyle()).help("导入 PDF ⌘O") }.padding(.horizontal,23).padding(.top,35).padding(.bottom,12)
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:3) {
@@ -426,7 +428,15 @@ struct WordRow:View {
             }
             if expanded {
                 WordExplanationPanel(word:word,store:store)
-                HStack {Label(word.paperTitle,systemImage:"doc.text").lineLimit(1);Text("· 遗忘 \(word.lapses) 次");Spacer();if let p=store.papers.first(where:{$0.id==word.paperID}) {Button("回到原文 →"){store.open(p,page:word.page)}.buttonStyle(ReadingButtonStyle()).foregroundStyle(Palette.green)}}.font(.system(size:10))
+                HStack {Label(word.paperTitle,systemImage:"doc.text").lineLimit(1);Text("· 遗忘 \(word.lapses) 次");Spacer();if let p=store.papers.first(where:{$0.id==word.paperID}) {Button("回到原文 →"){store.open(p,page:word.page)}.buttonStyle(ReadingButtonStyle()).foregroundStyle(Palette.green)}
+                    else if word.paperID.hasPrefix("podcast:"), let item = store.podcasts.episodes.first(where: { $0.paper.id == word.paperID }) {
+                        Button("回到播客 →") {
+                            store.route = .podcasts
+                            store.podcasts.select(item.id)
+                            store.podcasts.playback.seek(Double(word.page))
+                        }.buttonStyle(ReadingButtonStyle()).foregroundStyle(Palette.green).disabled(store.podcasts.busy)
+                    }
+                }.font(.system(size:10))
             }
         }.padding(20).background(.white.opacity(0.75),in:RoundedRectangle(cornerRadius:11)).overlay(RoundedRectangle(cornerRadius:11).stroke(Palette.line.opacity(0.6),lineWidth:1))
     }
@@ -838,11 +848,11 @@ struct LinkImport:View {
     @State private var url=""
     var body:some View {
         VStack(alignment:.leading,spacing:22) {
-            Label("带一篇论文进来",systemImage:"link").font(.system(size:24,weight:.medium,design:.serif))
-            Text("粘贴 PDF 直链、arXiv 摘要页或英文网页链接。\n网页会保存为本地正文，方便随时继续读。").font(.system(size:12)).foregroundStyle(Palette.muted).lineSpacing(6)
+            Label("导入链接",systemImage:"link").font(.system(size:24,weight:.medium,design:.serif))
+            Text("粘贴 PDF、arXiv、英文网页或 Apple 播客单集链接。\n播客导入后可直接收听，按需用 OpenAI 转录。").font(.system(size:12)).foregroundStyle(Palette.muted).lineSpacing(6)
             TextField("https://arxiv.org/abs/…",text:$url).textFieldStyle(.roundedBorder).onSubmit{Task{await store.importLink(url)}}.disabled(store.importing)
             if store.importing {HStack{ProgressView().controlSize(.small);Text("正在下载并保存到本地…").font(.system(size:11))}}
-            HStack {Button("取消"){store.showLink=false}.keyboardShortcut(.cancelAction);Spacer();Button("导入并开始阅读"){Task{await store.importLink(url)}}.buttonStyle(PrimaryButton()).disabled(url.isEmpty || store.importing)}
+            HStack {Button("取消"){store.showLink=false}.keyboardShortcut(.cancelAction);Spacer();Button(url.contains("podcasts.apple.com") ? "导入播客" : "导入并开始阅读"){Task{await store.importLink(url)}}.buttonStyle(PrimaryButton()).disabled(url.isEmpty || store.importing)}
         }.padding(35).frame(width:500).background(Palette.cream)
         .alert("无法导入链接",isPresented:Binding(get:{store.error != nil},set:{if !$0{store.error=nil}})){Button("知道了",role:.cancel){store.error=nil}} message:{Text(store.error ?? "")}
     }

@@ -28,8 +28,15 @@ __pycache__/
 *.wav
 *.mp3
 *.m4a
+*.aac
+*.mp4
+*.ttml
+*.srt
+*.vtt
+episode.json
 *.log
 Papers/
+Podcasts/
 audio-cache/
 voice-prompts/
 

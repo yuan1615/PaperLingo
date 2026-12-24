@@ -30,11 +30,13 @@ public struct OpenAIClient: Sendable {
     public static let textModel = "gpt-6-luna"
     public static let summaryModel = "gpt-6.2-sol"
     public static let speechModel = "gpt-realtime-2.1-mini"
+    public static let transcriptionModel = "gpt-transcribe"
     public static let defaultVoice = "marin"
     public static let voices = ["marin", "cedar", "alloy", "ash", "ballad", "coral", "echo",
                                 "sage", "shimmer", "verse"]
 
     private static let responsesURL = URL(string: "https://api.openai.com/v1/responses")!
+    private static let transcriptionsURL = URL(string: "https://api.openai.com/v1/audio/transcriptions")!
     private static let sharedSession = makeSession()
     private static let practiceTransport = makeSession(resourceTimeout: 3_660)
     private let session: URLSession
@@ -125,6 +127,45 @@ public struct OpenAIClient: Sendable {
                                                    timeout: realtimeTimeout, connect: realtimeSocket)
     }
 
+    /// A successful silent segment can have an empty transcript. Its position still matters
+    /// to the caller when resuming a long episode.
+    public func transcribePodcast(audio: Data, filename: String, prompt: String? = nil) async throws -> String {
+        try Task.checkCancellation()
+        guard !audio.isEmpty, audio.count <= 25_000_000 else {
+            throw Failure("播客音频片段为空或超过 25 MB，请重新分段后重试。")
+        }
+        let fileType = (filename as NSString).pathExtension.lowercased()
+        let contentType: String
+        switch fileType {
+        case "m4a": contentType = "audio/mp4"
+        case "mp3": contentType = "audio/mpeg"
+        default: throw Failure("请使用 M4A 或 MP3 格式的播客音频。")
+        }
+
+        let boundary = "PaperLingo-" + UUID().uuidString
+        var body = Data(capacity: audio.count + 1024)
+        func appendField(_ name: String, value: String) {
+            body.append(contentsOf: "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8)
+        }
+        appendField("model", value: Self.transcriptionModel)
+        appendField("response_format", value: "json")
+        if let hint = prompt?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
+            appendField("prompt", value: hint)
+        }
+        // Only the validated extension is used. Keep paths and episode filenames off the wire.
+        body.append(contentsOf: "--\(boundary)\r\n".utf8)
+        body.append(contentsOf: "Content-Disposition: form-data; name=\"file\"; filename=\"podcast.\(fileType)\"\r\n".utf8)
+        body.append(contentsOf: "Content-Type: \(contentType)\r\n\r\n".utf8)
+        body.append(audio)
+        body.append(contentsOf: "\r\n--\(boundary)--\r\n".utf8)
+        let data = try await post(Self.transcriptionsURL, body: body, contentType: "multipart/form-data; boundary=\(boundary)")
+        struct Transcription: Decodable { let text: String }
+        guard let result = try? JSONDecoder().decode(Transcription.self, from: data) else {
+            throw Failure("OpenAI 返回了无法识别的播客转录结果。")
+        }
+        return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     public func voicePracticeSession(instructions: String, material: String? = nil, voice: String = Self.defaultVoice,
                                      keyboardOnly: Bool = false,
                                      onEvent: @escaping @Sendable (VoicePracticeEvent) async -> Void,
@@ -145,14 +186,20 @@ public struct OpenAIClient: Sendable {
 
     private func post(_ url: URL, payload: [String: Any]) async throws -> Data {
         try Task.checkCancellation()
+        let body = try JSONSerialization.data(withJSONObject: payload, options: .withoutEscapingSlashes)
+        return try await post(url, body: body, contentType: "application/json")
+    }
+
+    private func post(_ url: URL, body: Data, contentType: String) async throws -> Data {
+        try Task.checkCancellation()
         guard !apiKey.isEmpty, apiKey.utf8.count <= 1024, apiKey.utf8.allSatisfy({ (33...126).contains($0) }) else {
             throw Failure("请在设置中保存有效的 OpenAI API Key。")
         }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: .withoutEscapingSlashes)
+        request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
         try Task.checkCancellation()
         let data: Data
         let response: URLResponse

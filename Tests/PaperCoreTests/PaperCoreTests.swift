@@ -317,6 +317,8 @@ let readingSuite=ReadingTextTests()
 let speakingSuite = SpeakingPracticeTests()
 let ieltsSuite = IELTSProgressTests()
 let checks:[(String,() throws -> Void)] = [
+    ("Podcast chapter timing and speech breaks", PodcastArticleTests().testChaptersAndSpeechBreaks),
+    ("Podcast transcript paragraphs", PodcastArticleTests().testArticleFormatting),
     ("IELTS migration, extra ratings and persistent schedules", ieltsSuite.testPersistenceAndMigration),
     ("IELTS catalog validates completeness and unique card identities", ieltsSuite.testCatalogRejectsMalformedOrDuplicateWords),
     ("Speaking modes and bounded source material", speakingSuite.testSourcesAndModes),
@@ -380,6 +382,8 @@ for (name,run) in checks {
 }
 let online = OpenAIClientTests()
 let onlineChecks: [(String, () async throws -> Void)] = [
+    ("Apple Podcasts exact episode resolution and fallback", PodcastResolverTests().testExactEpisodeAndFallback),
+    ("Podcast transcription multipart requests and privacy", runPodcastTranscriptionChecks),
     ("Voice practice connection, turns and interruptions", runVoicePracticeProtocolChecks),
     ("Typed practice turns and spoken Realtime replies", runTypedPracticeProtocolChecks),
     ("Complete online PDF request and provenance", online.testCompletePDFSummaryRequest),

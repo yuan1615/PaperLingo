@@ -4,6 +4,8 @@ Notable changes are recorded here. Version numbers follow `MAJOR.MINOR.PATCH`; v
 
 ## [Unreleased]
 
+- Import Apple Podcasts episodes, play local audio at adjustable speeds and jump between chapters, transcript passages and saved vocabulary.
+- Read available Apple Podcasts captions or request OpenAI transcription. Completed segments are saved locally so an interrupted job can resume. Export either text version as Markdown with timestamps.
 - Bundle 2,000 IELTS study words selected from Word Atlas using NGSL frequency data, with Chinese definitions, usage notes and bilingual examples. [Sources and licenses](Resources/IELTS/SOURCES.md)
 - Mix IELTS and personal paper vocabulary in daily recognition and listening practice. A full round has 8 IELTS cards and 12 personal cards. After the daily plan, learners can continue in rounds of 4 and 6. Extra ratings count toward practice and preserve scheduled review dates.
 - Show the saved contextual meaning in the vocabulary list and its search results after a word explanation is completed.

@@ -4,12 +4,14 @@ import PDFKit
 import PaperCore
 import UniformTypeIdentifiers
 
-enum Route: String, CaseIterable { case reading = "阅读空间", library="研究库", vocabulary = "生词本", review = "今日练习", speaking = "口语练习", settings = "设置" }
+enum Route: String, CaseIterable { case reading = "阅读空间", podcasts="播客精听", library="研究库", vocabulary = "生词本", review = "今日练习", speaking = "口语练习", settings = "设置" }
 
 @MainActor final class AppStore: ObservableObject {
     @Published var route: Route = .library {
         didSet {
             if route != .vocabulary { cancelWordExplanation() }
+            if oldValue == .podcasts && route != .podcasts { podcasts.playback.pause(); clearSelection(); audio.stop() }
+            if route == .podcasts && oldValue != route { audio.stop(); clearSelection() }
             if oldValue == .speaking && route != .speaking { stopSpeakingWork() }
         }
     }
@@ -93,6 +95,7 @@ enum Route: String, CaseIterable { case reading = "阅读空间", library="研�
     var semanticSearchQuery:String?
     var hasUnsavedResearchEdits=false
     var shuttingDown=false
+    var handledPodcastLaunch = false
     var allowEngineRestore=true
     let researchClient:ResearchClient
     let onlineClient: () throws -> OpenAIClient
@@ -108,6 +111,8 @@ enum Route: String, CaseIterable { case reading = "阅读空间", library="研�
     private var reviewContextTask: Task<Void, Never>?
     let engines = EngineManager()
     let audio = AudioService()
+    lazy var podcasts = PodcastLibrary(directory: dataURL, client: onlineClient)
+    var readingSource: Paper? { route == .podcasts ? podcasts.current?.paper : selectedPaper }
     let speakingSession: SpeakingSession
     var speakingTurnContexts: [String: (mode: SpeakingPracticeMode, source: SpeakingPracticeSource?)] = [:]
     var speakingStartTime: Date?
@@ -161,6 +166,7 @@ enum Route: String, CaseIterable { case reading = "阅读空间", library="研�
         audio.onlineClient=onlineClient
     }
     func credentialsDidChange() {
+        podcasts.cancel()
         if translationOnline { translationTask?.cancel() }
         if analysisOnline { researchTask?.cancel(); pauseWordExplanation() }
         stopSpeakingWork()
@@ -217,6 +223,12 @@ enum Route: String, CaseIterable { case reading = "阅读空间", library="研�
         importing=true; defer { importing=false }
         do {
             guard var url=URL(string: input.trimmingCharacters(in: .whitespacesAndNewlines)), ["http","https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { throw AppError.message("请输入完整的 http 或 https 网页链接。") }
+            if url.host?.lowercased() == "podcasts.apple.com" {
+                showLink = false
+                route = .podcasts
+                podcasts.importLink(input)
+                return
+            }
             if ["arxiv.org","www.arxiv.org"].contains(url.host?.lowercased() ?? ""), url.path.hasPrefix("/abs/") {
                 var c = URLComponents(url: url, resolvingAgainstBaseURL: false)!; c.path=url.path.replacingOccurrences(of: "/abs/", with: "/pdf/"); c.query=nil; c.fragment=nil; url=c.url!
             }
@@ -250,7 +262,7 @@ enum Route: String, CaseIterable { case reading = "阅读空间", library="研�
         guard !translationBlocked else {toast="本地引擎正在整理论文，完成后即可翻译。";return}
         guard selection.count<=4000 else { error="一次最多翻译 4000 字符，请选取一个单词、短语或段落。"; return }
         translating=true; defer { translationTask=nil; translating=false; resumeWordExplanationIfNeeded() }
-        let text=selection, token=selectionVersion, paper=selectedPaper, page=selectedPage, surrounding=context
+        let text=selection, token=selectionVersion, paper=readingSource, page=selectedPage, surrounding=context
         let online = translationOnline
         let task = Task<String, Error> {
             try Task.checkCancellation()
