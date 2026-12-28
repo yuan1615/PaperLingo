@@ -13,6 +13,22 @@ enum PodcastLocalLibrary {
     private static let group = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Group Containers/243LU875E5.groups.com.apple.podcasts", isDirectory: true)
     private static let cache = group.appendingPathComponent("Library/Cache", isDirectory: true)
+    private static let reads = DispatchQueue(label: "PaperLingo.PodcastCache", qos: .utility)
+
+    // macOS may suspend a read of another app's container pending a privacy decision.
+    // Bound only optional lookups. A late result must never write into an import directory.
+    static func cached<Value: Sendable>(_ read: @escaping @Sendable () -> Value?) async -> Value? {
+        guard !Task.isCancelled else { return nil }
+        let (stream, continuation) = AsyncStream<Value>.makeStream()
+        let deadline = DispatchTime.now() + .seconds(2)
+        DispatchQueue.global().asyncAfter(deadline: deadline) { continuation.finish() }
+        reads.async {
+            defer { continuation.finish() }
+            if DispatchTime.now() < deadline, let value = read() { continuation.yield(value) }
+        }
+        var iterator = stream.makeAsyncIterator()
+        return await iterator.next()
+    }
 
     static func localAudio(for episodeID: String) -> URL? {
         guard let raw = lookup(.audio, episodeID: episodeID),

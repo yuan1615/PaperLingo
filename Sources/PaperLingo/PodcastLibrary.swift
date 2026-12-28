@@ -45,6 +45,7 @@ struct PodcastBlock: Equatable {
     @Published private(set) var status = ""
     @Published private(set) var fraction = 0.0
     @Published private(set) var busy = false
+    @Published private(set) var importing = false
     @Published var message: String?
     @Published var useCaptions = false
     @Published var link = ""
@@ -106,6 +107,7 @@ struct PodcastBlock: Equatable {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, !busy else { return }
         link = value
+        importing = true
         run("正在查找单集…") { [self] in
             let existing = episodes.first { $0.source.pageURL.absoluteString == value }
             let source: PodcastSource
@@ -126,21 +128,27 @@ struct PodcastBlock: Equatable {
             selectedID = source.id
             select(source.id)
             link = ""
+            importing = false
             if transcribe { try await transcribeRemaining() }
         }
     }
 
     private func acquire(_ source: PodcastSource, destination: URL) async throws {
-        if let local = try await Task.detached(priority: .userInitiated, operation: {
-            guard let original = PodcastLocalLibrary.localAudio(for: source.id) else { return nil as URL? }
-            try FileManager.default.copyItem(at: original, to: destination)
-            return destination
-        }).value {
+        let original = await PodcastLocalLibrary.cached { PodcastLocalLibrary.localAudio(for: source.id) }
+        try Task.checkCancellation()
+        if let original {
+            let copy = destination.deletingLastPathComponent()
+                .appendingPathComponent(UUID().uuidString).appendingPathExtension(original.pathExtension)
+            defer { try? files.removeItem(at: copy) }
             do {
-                _ = try await PodcastAudio.duration(of: local)
+                try await Task.detached(priority: .userInitiated) {
+                    try FileManager.default.copyItem(at: original, to: copy)
+                }.value
+                _ = try await PodcastAudio.duration(of: copy)
+                try Task.checkCancellation()
+                try files.moveItem(at: copy, to: destination)
                 return
             } catch {
-                try? files.removeItem(at: local)
                 try Task.checkCancellation()
             }
         }
@@ -161,13 +169,16 @@ struct PodcastBlock: Equatable {
         defer { try? files.removeItem(at: staging) }
         let ext = source.audioURL.pathExtension.lowercased()
         let audioExtension = Self.extensions.contains(ext) ? ext : "mp3"
-        let file = staging.appendingPathComponent("audio." + audioExtension)
+        let requested = staging.appendingPathComponent("audio." + audioExtension)
         status = "正在准备本机音频…"
-        try await acquire(source, destination: file)
+        try await acquire(source, destination: requested)
+        let file = try PodcastAudio.normalizedFile(requested)
         let duration = try await PodcastAudio.duration(of: file)
-        let captions = await Task.detached(priority: .utility) {
+        status = "正在检查本机字幕…"
+        fraction = 0
+        let captions = await PodcastLocalLibrary.cached {
             PodcastLocalLibrary.captions(for: source.id)
-        }.value
+        } ?? []
         try Task.checkCancellation()
         let planned = PodcastArticle.parts(description: source.episodeDescription, duration: duration)
         let targets = planned.dropFirst().map(\.start)
@@ -176,7 +187,7 @@ struct PodcastBlock: Equatable {
                                          breaks: pauses)
         guard !parts.isEmpty else { throw AppError.message("单集音频时长无效或超过 24 小时。") }
         let episode = PodcastEpisode(source: source, added: Date(), duration: duration,
-                                     audioExtension: audioExtension, captions: captions, parts: parts)
+                                     audioExtension: file.pathExtension, captions: captions, parts: parts)
         try JSONEncoder().encode(episode).write(to: staging.appendingPathComponent("episode.json"), options: .atomic)
         try files.moveItem(at: staging, to: final)
         episodes.insert(episode, at: 0)
@@ -225,9 +236,12 @@ struct PodcastBlock: Equatable {
         status = label
         fraction = 0
         job = Task {
-            defer { busy = false; status = ""; fraction = 0; job = nil }
+            defer { busy = false; importing = false; status = ""; fraction = 0; job = nil }
             do { try await operation() }
-            catch { if !Task.isCancelled { message = error.localizedDescription } }
+            catch {
+                guard !Task.isCancelled else { return }
+                message = (importing ? "单集未导入。" : "") + error.localizedDescription
+            }
         }
     }
 

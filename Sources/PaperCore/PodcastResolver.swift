@@ -91,32 +91,50 @@ public enum PodcastResolver {
         let config = URLSessionConfiguration.ephemeral
         config.urlCredentialStorage = nil
         config.httpCookieStorage = nil
-        config.timeoutIntervalForRequest = 18
-        config.timeoutIntervalForResource = 30
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 20
+        // Refuse automatic redirects. Only the public episode page can make a
+        // fresh request to a verified canonical URL for the same episode.
         let session = ModelHTTPSession.make(configuration: config)
         defer { session.invalidateAndCancel() }
-        return try await resolve(link) { url in
+        return try await resolveApple(link) { url in
             let (data, response) = try await session.data(from: url)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-                  data.count <= 16 * 1024 * 1024 else { throw URLError(.badServerResponse) }
-            return data
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            return (data, http)
         }
     }
 
-    @_spi(Testing) public static func resolve(_ link: String, fetch: (URL) async throws -> Data) async throws -> PodcastSource {
+    @_spi(Testing) public static func resolveApple(
+        _ link: String, request: (URL) async throws -> (Data, HTTPURLResponse)
+    ) async throws -> PodcastSource {
         let item = try EpisodeLink(link)
-        // The show lookup only lists recent episodes. An older episode may still have a public page.
-        var candidates = [item.lookup(item.country), item.page]
+        // Resolve the exact episode before waiting on the much larger show catalogue.
+        var candidates = [item.page, item.lookup(item.country)]
         if item.country != "us" { candidates.append(item.lookup("us")) }
         var reachedApple = false
-        for url in candidates {
+        for candidate in candidates {
             try Task.checkCancellation()
             do {
-                let data = try await fetch(url)
-                try Task.checkCancellation()
-                reachedApple = true
-                let source = url == item.page ? pageSource(data, item) : lookupSource(data, item)
-                if let source { return source }
+                var url = candidate
+                var visited = Set<URL>()
+                while visited.count < 4, visited.insert(url).inserted {
+                    let (data, response) = try await request(url)
+                    try Task.checkCancellation()
+                    guard data.count <= 16 * 1024 * 1024 else { break }
+                    if response.statusCode == 200 {
+                        reachedApple = true
+                        let source = candidate == item.page ? pageSource(data, item) : lookupSource(data, item)
+                        if let source { return source }
+                        break
+                    }
+                    guard candidate == item.page, [301, 302, 303, 307, 308].contains(response.statusCode),
+                          let location = response.value(forHTTPHeaderField: "Location"),
+                          let target = URL(string: location, relativeTo: url)?.absoluteURL,
+                          let next = try? EpisodeLink(target.absoluteString),
+                          next.showID == item.showID, next.episodeID == item.episodeID else { break }
+                    url = next.page
+                }
             } catch {
                 if error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
             }

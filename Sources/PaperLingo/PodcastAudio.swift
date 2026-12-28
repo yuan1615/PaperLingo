@@ -1,5 +1,6 @@
 import AVFoundation
 import Accelerate
+import AudioToolbox
 import Foundation
 import PaperCore
 
@@ -29,14 +30,40 @@ enum PodcastAudio {
         session.downloadTask(with: url).resume()
         for try await fraction in events { progress(fraction) }
         try Task.checkCancellation()
-        _ = try await duration(of: staged)
+        let validated = try normalizedFile(staged)
+        _ = try await duration(of: validated)
         try Task.checkCancellation()
         if files.fileExists(atPath: destination.path) {
-            _ = try files.replaceItemAt(destination, withItemAt: staged)
+            _ = try files.replaceItemAt(destination, withItemAt: validated)
         } else {
-            try files.moveItem(at: staged, to: destination)
+            try files.moveItem(at: validated, to: destination)
         }
         progress(1)
+    }
+
+    /// A publisher's redirect URL can end in .m4a even when the downloaded file is MP3.
+    /// Only rename the staged copy, using the container rather than its audio codec.
+    static func normalizedFile(_ file: URL) throws -> URL {
+        guard file.isFileURL else { return file }
+        let formats: [AudioFileTypeID: String] = [
+            kAudioFileMP3Type: "mp3", kAudioFileM4AType: "m4a", kAudioFileMPEG4Type: "mp4",
+            kAudioFileAAC_ADTSType: "aac", kAudioFileWAVEType: "wav"
+        ]
+        var handle: AudioFileID?
+        // With a misleading suffix, some decoders require an explicit format hint.
+        for hint in [0] + formats.keys {
+            if AudioFileOpenURL(file as CFURL, .readPermission, hint, &handle) == noErr { break }
+            handle = nil
+        }
+        guard let handle else { return file }
+        defer { AudioFileClose(handle) }
+        var type: AudioFileTypeID = 0
+        var size = UInt32(MemoryLayout.size(ofValue: type))
+        guard AudioFileGetProperty(handle, kAudioFilePropertyFileFormat, &size, &type) == noErr else { return file }
+        guard let ext = formats[type], file.pathExtension.lowercased() != ext else { return file }
+        let destination = file.deletingPathExtension().appendingPathExtension(ext)
+        try FileManager.default.moveItem(at: file, to: destination)
+        return destination
     }
 
     static func duration(of file: URL) async throws -> Double {
@@ -193,8 +220,12 @@ private final class PodcastDownload: NSObject, URLSessionDownloadDelegate {
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didFinishDownloadingTo location: URL) {
-        guard let response = downloadTask.response as? HTTPURLResponse, response.statusCode == 200 else {
-            events.finish(throwing: AppError.message("音频服务器未返回完整单集，请检查播客链接后重试。"))
+        guard let response = downloadTask.response as? HTTPURLResponse else {
+            events.finish(throwing: AppError.message("无法读取音频服务器的响应，请稍后重试。"))
+            return
+        }
+        guard response.statusCode == 200 else {
+            events.finish(throwing: AppError.message("音频服务器未返回完整单集（HTTP \(response.statusCode)），请稍后重试或先在 Apple 播客中下载这集。"))
             return
         }
         do {

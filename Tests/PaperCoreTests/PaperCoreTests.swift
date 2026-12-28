@@ -383,6 +383,7 @@ for (name,run) in checks {
 let online = OpenAIClientTests()
 let onlineChecks: [(String, () async throws -> Void)] = [
     ("Apple Podcasts exact episode resolution and fallback", PodcastResolverTests().testExactEpisodeAndFallback),
+    ("Apple Podcasts canonical episode redirects and isolation", PodcastResolverTests().testCanonicalRedirects),
     ("Podcast transcription multipart requests and privacy", runPodcastTranscriptionChecks),
     ("Voice practice connection, turns and interruptions", runVoicePracticeProtocolChecks),
     ("Typed practice turns and spoken Realtime replies", runTypedPracticeProtocolChecks),

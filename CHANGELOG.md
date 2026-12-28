@@ -4,6 +4,7 @@ Notable changes are recorded here. Version numbers follow `MAJOR.MINOR.PATCH`; v
 
 ## [Unreleased]
 
+- Follow Apple Podcasts redirects only for the same show and episode. Detect the actual audio container after download, bound optional cache lookups and keep failed links available for retry.
 - Import Apple Podcasts episodes, play local audio at adjustable speeds and jump between chapters, transcript passages and saved vocabulary.
 - Read available Apple Podcasts captions or request OpenAI transcription. Completed segments are saved locally so an interrupted job can resume. Export either text version as Markdown with timestamps.
 - Bundle 2,000 IELTS study words selected from Word Atlas using NGSL frequency data, with Chinese definitions, usage notes and bilingual examples. [Sources and licenses](Resources/IELTS/SOURCES.md)

@@ -41,11 +41,14 @@ struct PodcastScreen: View {
                         .menuStyle(.borderlessButton).fixedSize().help("单集选项")
                 }
             }
-            if adding || library.current == nil { linkEntry }
+            if !library.importing && (adding || library.current == nil) { linkEntry }
             if library.busy {
                 HStack {
                     if library.fraction == 0 { ProgressView().controlSize(.small) }
                     Text(library.status).font(.system(size: 12))
+                    if library.importing && library.current != nil {
+                        Text("下方仍是上一集").font(.system(size: 12)).foregroundStyle(Palette.muted)
+                    }
                     if library.fraction > 0 { ProgressView(value: library.fraction).frame(maxWidth: 200) }
                     Spacer()
                     Button("取消") { library.cancel() }.controlSize(.small)
@@ -98,6 +101,9 @@ struct PodcastScreen: View {
         }
         .padding(.horizontal, 26).padding(.top, 24).padding(.bottom, 22)
         .onAppear { library.preparePlayer() }
+        .onChange(of: library.importing) { _, importing in
+            if !importing { adding = !library.link.isEmpty && library.message != nil }
+        }
         .onChange(of: library.selectedID) { _, _ in
             jump = nil
             store.clearSelection()
