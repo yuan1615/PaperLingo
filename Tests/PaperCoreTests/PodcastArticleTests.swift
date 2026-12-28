@@ -30,6 +30,10 @@ final class PodcastArticleTests {
         XCTAssertEqual(legacy.mediaStart, 3)
         XCTAssertEqual(legacy.mediaEnd, 42)
         XCTAssertEqual(legacy.transcript, "Text.")
+        XCTAssertTrue(legacy.sentences == nil)
+        var aligned = legacy
+        aligned.sentences = [PodcastSentence(start: 3.25, end: 5.8, text: "Text.")]
+        XCTAssertEqual(try JSONDecoder().decode(PodcastPart.self, from: JSONEncoder().encode(aligned)), aligned)
 
         let missed = PodcastArticle.parts(description: notes, duration: 620, breaks: [82, 271, 494])
         XCTAssertEqual(missed, plain)

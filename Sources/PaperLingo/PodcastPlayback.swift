@@ -36,7 +36,7 @@ import Foundation
         }
         let prior = UserDefaults.standard.double(forKey: "podcastTime." + id)
         if prior > 0, prior < duration - 1 { seek(prior) }
-        observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
+        observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.08, preferredTimescale: 600),
                                                    queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
                 guard let self, self.episodeID == id, time.seconds.isFinite, self.playing else { return }

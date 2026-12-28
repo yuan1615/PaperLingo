@@ -9,6 +9,7 @@ struct PodcastScreen: View {
     @State private var confirmRemoval = false
     @State private var jump: PodcastJump?
     @AppStorage("podcastFontSize") private var size: Double = 17
+    @AppStorage("podcastFollowSentence") private var followPlayback = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -71,7 +72,8 @@ struct PodcastScreen: View {
                 }
                 if episode.hasText || !episode.captions.isEmpty {
                     let document = PodcastDocument(blocks: episode.article(useCaptions: library.useCaptions))
-                    TextReader(text: document.text, store: store, fontSize: size, search: "", podcast: document, jump: jump)
+                    TextReader(text: document.text, store: store, fontSize: size, search: "", podcast: document,
+                               jump: jump, followPlayback: followPlayback)
                         .id(episode.id + String(library.useCaptions))
                         .background(.white.opacity(0.82), in: RoundedRectangle(cornerRadius: 14))
                         .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -81,7 +83,7 @@ struct PodcastScreen: View {
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("转录后可在正文选词翻译、收藏生词，点击时间即可回听。")
+                            Text("转录后会逐句高亮。点时间回听原声，选中英文即可翻译、收藏生词。")
                                 .font(.system(size: 13)).foregroundStyle(Palette.muted)
                             ForEach(episode.parts.filter { $0.heading != nil }) { item in
                                 Button { play(item.start) } label: {
@@ -137,7 +139,7 @@ struct PodcastScreen: View {
     }
 
     @ViewBuilder private func articleBar(_ episode: PodcastEpisode) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 9) {
             Menu {
                 ForEach(episode.parts) { part in
                     Button(PodcastArticle.clock(part.start) + "   " + (part.heading ?? "回听片段")) { play(part.start) }
@@ -152,15 +154,38 @@ struct PodcastScreen: View {
                 } else {
                     Text(episode.hasText ? "OpenAI 转录" : "本机字幕").foregroundStyle(Palette.muted)
                 }
+                Toggle(isOn: $followPlayback) {
+                    Label("跟随", systemImage: "text.line.first.and.arrowtriangle.forward")
+                }.toggleStyle(.button).tint(Palette.green).fixedSize()
+                    .help("跟随播放自动滚动。手动滚动后，点定位按钮恢复跟随。")
+                    .accessibilityIdentifier("podcast.follow")
                 Button { jump = PodcastJump(time: library.playback.position) } label: {
                     Image(systemName: "scope")
-                }.help("定位到正在播放的片段")
+                }.help("定位到正在播放的句子").accessibilityIdentifier("podcast.locate")
                 ControlGroup {
                     Button { size = max(13, size - 1) } label: { Image(systemName: "textformat.size.smaller") }
                     Button { size = min(28, size + 1) } label: { Image(systemName: "textformat.size.larger") }
                 }.fixedSize()
             }
             Spacer()
+            if episode.hasText && !library.useCaptions {
+                if library.aligning {
+                    let count = episode.parts.filter { !($0.transcript ?? "").isEmpty }.count
+                    Button { library.pauseAlignment() } label: {
+                        Label("对齐中 \(count - episode.pendingTiming.count)/\(count)", systemImage: "pause.circle")
+                    }.buttonStyle(.plain).foregroundStyle(Palette.green)
+                        .help("本机按原声逐句校时，待处理的时间为估算值。点击暂停对齐。")
+                } else if episode.pendingTiming.isEmpty {
+                    Label("逐句同步", systemImage: "waveform").foregroundStyle(Palette.green)
+                        .help("已按原声对齐。点每句左侧的时间从该句播放。")
+                } else if library.canAlign {
+                    Button("校准时间") { library.alignSentences(resume: true) }
+                        .help(library.alignmentIssue ?? "部分时间为估算值，点击在本机对齐原声，无需再次转录。")
+                } else {
+                    Text("估算时间").foregroundStyle(Palette.muted)
+                        .help("未安装本地英文对齐模型。安装后打开单集即可自动校准。")
+                }
+            }
             if !episode.finished && !library.busy {
                 Button(episode.hasText ? "继续转录" : "转录为文章") { library.transcribe() }
                     .buttonStyle(.borderedProminent).controlSize(.large)

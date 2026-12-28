@@ -8,6 +8,10 @@ The app includes an offline collection of 2,000 study cards. **Word Atlas contri
 
 PaperLingo used the Standard Frequency Index from the extended **New General Service List** by Charles Browne, Brent Culligan and Joseph Phillips to select common words within each proficiency level. The NGSL data and PaperLingo's resulting `words.json` collection are available under CC BY-SA 4.0. [NGSL project and license](https://www.newgeneralservicelist.com/new-general-service-list) · [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) · [Bundled attribution and selection details](Resources/IELTS/SOURCES.md).
 
+## English podcast alignment
+
+Optional local [Wav2Vec2 Base 960h weights](https://huggingface.co/facebook/wav2vec2-base-960h/tree/22aad52d435eb6dbaf354bdad9b0da84ce7d6156) from Facebook AI, license as stated on the [model card](https://huggingface.co/facebook/wav2vec2-base-960h). The installer pins the revision and verifies the SHA-256 digest. The model runs through TorchAudio 2.8.0 on the Mac.
+
 ## OmniVoice
 
 - Code: <https://github.com/k2-fsa/OmniVoice>, version 0.2.1, Apache-2.0.

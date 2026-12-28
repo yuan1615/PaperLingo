@@ -319,6 +319,7 @@ let ieltsSuite = IELTSProgressTests()
 let checks:[(String,() throws -> Void)] = [
     ("Podcast chapter timing and speech breaks", PodcastArticleTests().testChaptersAndSpeechBreaks),
     ("Podcast transcript paragraphs", PodcastArticleTests().testArticleFormatting),
+    ("Podcast sentence boundaries and playback intervals", runPodcastSentenceChecks),
     ("IELTS migration, extra ratings and persistent schedules", ieltsSuite.testPersistenceAndMigration),
     ("IELTS catalog validates completeness and unique card identities", ieltsSuite.testCatalogRejectsMalformedOrDuplicateWords),
     ("Speaking modes and bounded source material", speakingSuite.testSourcesAndModes),

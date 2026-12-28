@@ -13,6 +13,9 @@ struct PodcastEpisode: Codable, Identifiable {
     var completed: Int { parts.filter { $0.transcript != nil }.count }
     var hasText: Bool { parts.contains { !($0.transcript ?? "").isEmpty } }
     var finished: Bool { completed == parts.count && hasText }
+    var pendingTiming: [Int] {
+        parts.indices.filter { !(parts[$0].transcript ?? "").isEmpty && parts[$0].sentences == nil }
+    }
     var paper: Paper {
         Paper(id: "podcast:" + id, title: source.title, filename: "", kind: "PODCAST",
               source: source.pageURL.absoluteString, added: added)
@@ -21,14 +24,21 @@ struct PodcastEpisode: Codable, Identifiable {
     func article(useCaptions: Bool) -> [PodcastBlock] {
         parts.compactMap { part in
             let text: String
+            let sentences: [PodcastSentence]
             if useCaptions {
-                text = captions.filter { $0.start >= part.mediaStart && $0.start < part.mediaEnd }
-                    .map(\.text).joined(separator: "\n")
+                let local = captions.filter { $0.start >= part.mediaStart && $0.start < part.mediaEnd }
+                text = local.map(\.text).joined(separator: "\n")
+                sentences = local.flatMap {
+                    PodcastSentences.estimate(PodcastSentences.split($0.text), start: $0.start, end: min(duration, $0.end))
+                }
             } else {
                 guard let transcript = part.transcript else { return nil }
                 text = transcript
+                sentences = part.sentences ?? PodcastSentences.estimate(PodcastSentences.split(text),
+                                                                         start: part.mediaStart, end: part.mediaEnd)
             }
-            return PodcastBlock(start: part.start, heading: part.heading, paragraphs: PodcastArticle.paragraphs(text))
+            return PodcastBlock(start: part.start, heading: part.heading, paragraphs: PodcastArticle.paragraphs(text),
+                                sentences: sentences)
         }
     }
 }
@@ -37,6 +47,7 @@ struct PodcastBlock: Equatable {
     let start: Double
     let heading: String?
     let paragraphs: [String]
+    let sentences: [PodcastSentence]
 }
 
 @MainActor final class PodcastLibrary: ObservableObject {
@@ -49,6 +60,16 @@ struct PodcastBlock: Equatable {
     @Published var message: String?
     @Published var useCaptions = false
     @Published var link = ""
+    @Published private(set) var aligning = false
+    @Published private(set) var alignmentIssue: String?
+    private var alignmentTask: Task<Void, Never>?
+    private var aligner: PodcastAligner?
+    private var pausedAlignmentID: String?
+    private let python, script, model: URL
+    var canAlign: Bool {
+        files.isExecutableFile(atPath: python.path) && files.isReadableFile(atPath: script.path)
+            && files.isReadableFile(atPath: model.path)
+    }
     let playback = PodcastPlayback()
     private let directory: URL
     private let client: () throws -> OpenAIClient
@@ -56,17 +77,30 @@ struct PodcastBlock: Equatable {
     private let files = FileManager.default
     var current: PodcastEpisode? { episodes.first { $0.id == selectedID } }
 
-    init(directory: URL, client: @escaping () throws -> OpenAIClient) {
+    init(directory: URL, client: @escaping () throws -> OpenAIClient, runtime: URL, work: URL) {
         self.directory = directory.appendingPathComponent("Podcasts", isDirectory: true)
         self.client = client
+        python = runtime.appendingPathComponent("venv/bin/python")
+        script = (Bundle.main.resourceURL ?? URL(fileURLWithPath: ".")).appendingPathComponent("engine/align_podcast.py")
+        let path = "models/wav2vec2-base-960h/model.safetensors"
+        let installed = work.appendingPathComponent(path)
+        model = FileManager.default.fileExists(atPath: installed.path) ? installed : runtime.appendingPathComponent(path)
         let folders = (try? files.contentsOfDirectory(at: self.directory, includingPropertiesForKeys: nil,
                                                         options: .skipsHiddenFiles)) ?? []
         for url in folders where Self.validID(url.lastPathComponent) {
             do {
                 let data = try Data(contentsOf: url.appendingPathComponent("episode.json"))
-                let entry = try JSONDecoder().decode(PodcastEpisode.self, from: data)
+                var entry = try JSONDecoder().decode(PodcastEpisode.self, from: data)
                 guard entry.id == url.lastPathComponent, Self.extensions.contains(entry.audioExtension),
                       entry.duration > 0, !entry.parts.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+                for index in entry.parts.indices {
+                    let part = entry.parts[index]
+                    if let cues = part.sentences, !PodcastSentences.validated(cues,
+                            texts: PodcastSentences.split(part.transcript ?? ""),
+                            start: part.mediaStart, end: part.mediaEnd) {
+                        entry.parts[index].sentences = nil
+                    }
+                }
                 episodes.append(entry)
             } catch {
                 message = "有一集资料无法读取，原文件仍保存在播客目录。"
@@ -90,6 +124,7 @@ struct PodcastBlock: Equatable {
     func select(_ id: String) {
         guard !busy || id == selectedID, let episode = episodes.first(where: { $0.id == id }) else { return }
         if selectedID != id {
+            stopAlignment()
             playback.close()
             selectedID = id
             message = nil
@@ -101,6 +136,7 @@ struct PodcastBlock: Equatable {
     func preparePlayer() {
         guard let episode = current else { return }
         playback.prepare(file: audioURL(episode), id: episode.id, duration: episode.duration)
+        alignSentences()
     }
 
     func importLink(_ raw: String, transcribe: Bool = false) {
@@ -124,6 +160,7 @@ struct PodcastBlock: Equatable {
             } else {
                 try await addEpisode(source)
             }
+            stopAlignment()
             playback.close()
             selectedID = source.id
             select(source.id)
@@ -205,6 +242,7 @@ struct PodcastBlock: Equatable {
         let file = audioURL(entry)
         if !entry.hasText && entry.completed == entry.parts.count {
             for index in entry.parts.indices { entry.parts[index].transcript = nil }
+            try save(entry)
         }
         for index in entry.parts.indices where entry.parts[index].transcript == nil {
             try Task.checkCancellation()
@@ -215,12 +253,73 @@ struct PodcastBlock: Equatable {
             let context = [entry.source.show, entry.source.title, part.heading].compactMap { $0 }.joined(separator: ". ")
             let result = try await api.transcribePodcast(audio: audio, filename: "podcast.m4a",
                                                        prompt: String(context.prefix(500)))
-            entry.parts[index].transcript = result
-            try save(entry)
+            try Task.checkCancellation()
+            // A previous paragraph may have finished aligning during this API request.
+            guard var latest = current, latest.id == entry.id else { throw CancellationError() }
+            latest.parts[index].transcript = result
+            latest.parts[index].sentences = nil
+            try save(latest)
+            entry = latest
+            alignSentences()
             if !result.isEmpty && entry.completed == 1 { useCaptions = false }
         }
         guard entry.hasText else { throw AppError.message("没有识别到可用的对白，请检查原声后重试。") }
         useCaptions = false
+    }
+
+    func pauseAlignment() {
+        pausedAlignmentID = selectedID
+        stopAlignment()
+    }
+
+    func stopAlignment() {
+        alignmentTask?.cancel()
+        aligner?.stop()
+        alignmentTask = nil
+        aligner = nil
+        aligning = false
+        alignmentIssue = nil
+    }
+
+    // Acoustic alignment runs locally and independently of paid transcription.
+    // Always merge one finished part into the latest episode to preserve resume data.
+    func alignSentences(resume: Bool = false) {
+        guard alignmentTask == nil, canAlign, let episode = current, !episode.pendingTiming.isEmpty else { return }
+        if resume { pausedAlignmentID = nil }
+        guard pausedAlignmentID != episode.id else { return }
+        let id = episode.id, file = audioURL(episode)
+        let worker = PodcastAligner(python: python, script: script, model: model)
+        aligner = worker
+        aligning = true
+        alignmentIssue = nil
+        alignmentTask = Task { [weak self] in
+            defer {
+                worker.stop()
+                if let self, self.aligner === worker {
+                    self.alignmentTask = nil
+                    self.aligner = nil
+                    self.aligning = false
+                }
+            }
+            var attempted = Set<Int>()
+            while !Task.isCancelled, let self, let snapshot = self.current, snapshot.id == id,
+                  let index = snapshot.pendingTiming.first(where: { !attempted.contains($0) }) {
+                attempted.insert(index)
+                let part = snapshot.parts[index]
+                let texts = PodcastSentences.split(part.transcript ?? "")
+                do {
+                    let cues = try await worker.align(file: file, texts: texts, start: part.mediaStart, end: part.mediaEnd)
+                    try Task.checkCancellation()
+                    guard var latest = self.current, latest.id == id,
+                          latest.parts[index].transcript == part.transcript else { return }
+                    latest.parts[index].sentences = cues
+                    try self.save(latest)
+                } catch {
+                    if Task.isCancelled { return }
+                    self.alignmentIssue = "部分句子暂用估算时间，点击可在本机重新对齐。"
+                }
+            }
+        }
     }
 
     private func save(_ episode: PodcastEpisode) throws {
@@ -248,6 +347,7 @@ struct PodcastBlock: Equatable {
     func cancel() { job?.cancel() }
     func removeCurrent() {
         guard let episode = current, !busy else { return }
+        stopAlignment()
         playback.close()
         do {
             try files.trashItem(at: folder(episode.id), resultingItemURL: nil)

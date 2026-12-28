@@ -13,6 +13,7 @@ from pathlib import Path
 PY
 cp "$PROJECT_ROOT/engine/server.py" "$APP_DIR/Contents/Resources/engine/server.py"
 cp "$PROJECT_ROOT/engine/rerank.py" "$APP_DIR/Contents/Resources/engine/rerank.py"
+cp "$PROJECT_ROOT/engine/align_podcast.py" "$APP_DIR/Contents/Resources/engine/align_podcast.py"
 mkdir -p "$APP_DIR/Contents/Resources/IELTS"
 cp -R "$PROJECT_ROOT/Resources/IELTS/." "$APP_DIR/Contents/Resources/IELTS/"
 if [ -f "$PROJECT_ROOT/.runtime/voice-prompts/manifest.json" ]; then

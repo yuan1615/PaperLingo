@@ -4,6 +4,7 @@ Notable changes are recorded here. Version numbers follow `MAJOR.MINOR.PATCH`; v
 
 ## [Unreleased]
 
+- Highlight the spoken sentence, click a timestamp to replay it and pause automatic scrolling while browsing. Align existing and new English transcripts locally, saving each completed part without repeating transcription requests.
 - Follow Apple Podcasts redirects only for the same show and episode. Detect the actual audio container after download, bound optional cache lookups and keep failed links available for retry.
 - Import Apple Podcasts episodes, play local audio at adjustable speeds and jump between chapters, transcript passages and saved vocabulary.
 - Read available Apple Podcasts captions or request OpenAI transcription. Completed segments are saved locally so an interrupted job can resume. Export either text version as Markdown with timestamps.

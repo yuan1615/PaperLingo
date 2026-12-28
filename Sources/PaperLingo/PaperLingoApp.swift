@@ -20,6 +20,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterD
         // Signal the owned engines synchronously before the app exits.
         store?.shuttingDown=true
         store?.podcasts.cancel()
+        store?.podcasts.stopAlignment()
         store?.podcasts.playback.close()
         store?.researchTask?.cancel();store?.searchTask?.cancel()
         store?.cancelWordExplanation()

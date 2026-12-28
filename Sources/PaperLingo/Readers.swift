@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import PDFKit
 import SwiftUI
 import PaperCore
@@ -101,6 +102,7 @@ struct TextReader: NSViewRepresentable {
     let search:String
     var podcast: PodcastDocument?
     var jump: PodcastJump?
+    var followPlayback = true
     func makeCoordinator() -> Coordinator { Coordinator(store:store) }
     func makeNSView(context:Context) -> NSScrollView {
         let scroll=NSScrollView(); scroll.hasVerticalScroller=true; scroll.drawsBackground=false
@@ -111,10 +113,12 @@ struct TextReader: NSViewRepresentable {
         view.delegate=context.coordinator; scroll.documentView=view
         if podcast != nil {
             view.linkTextAttributes = [.foregroundColor: NSColor(red:0.18,green:0.40,blue:0.30,alpha:1),
-                                       .underlineStyle: NSUnderlineStyle.single.rawValue]
+                                       .underlineStyle: NSUnderlineStyle.single.rawValue,
+                                       .underlineColor: NSColor(red:0.66,green:0.78,blue:0.70,alpha:1)]
             view.textContainerInset = NSSize(width:32, height:24)
         }
         context.coordinator.view=view; update(view,coordinator:context.coordinator)
+        if podcast != nil { context.coordinator.observePlayback(in: scroll) }
         // Anchor to the viewport, not the scrolling text document. The result
         // stays on screen while the reader continues through the article.
         context.coordinator.selectionPopover.attach(to: scroll)
@@ -123,31 +127,46 @@ struct TextReader: NSViewRepresentable {
     }
     func updateNSView(_ scroll:NSScrollView,context:Context) { if let view=scroll.documentView as? NSTextView { update(view,coordinator:context.coordinator) } }
     static func dismantleNSView(_ scroll:NSScrollView,coordinator:Coordinator) {
+        coordinator.subscriptions.removeAll()
         coordinator.selectionTask?.cancel()
         coordinator.selectionPopover.invalidate()
         coordinator.view?.delegate=nil
         coordinator.view=nil
     }
     private func update(_ view:NSTextView,coordinator:Coordinator) {
+        // A different episode or transcript source gets a new reader identity.
+        // Within one reader, alignment may revise earlier clocks while appending text.
+        let continuing = coordinator.document != nil && podcast != nil
         if coordinator.text != text || coordinator.fontSize != fontSize {
-            let appending = podcast != nil && !coordinator.text.isEmpty && text.hasPrefix(coordinator.text)
-            let selection = view.selectedRange()
-            let origin = view.enclosingScrollView?.contentView.bounds.origin
-            coordinator.marks = podcast?.marks ?? []
+            let selection = coordinator.document.flatMap { podcast?.restoring(view.selectedRange(), from: $0) }
+            let viewport = view.enclosingScrollView?.contentView
+            let origin = viewport?.bounds.origin
+            coordinator.restoring = continuing
+            defer { coordinator.restoring = false }
+            coordinator.clearHighlight()
             coordinator.text=text; coordinator.fontSize=fontSize
             let paragraph=NSMutableParagraphStyle(); paragraph.lineSpacing=10; paragraph.paragraphSpacing=18
             view.textStorage?.setAttributedString(NSAttributedString(string:text,attributes:[.font:NSFont(name:"Georgia",size:fontSize) ?? NSFont.systemFont(ofSize:fontSize),.foregroundColor:NSColor(red:0.16,green:0.20,blue:0.18,alpha:1),.paragraphStyle:paragraph]))
             if let storage = view.textStorage { podcast?.applyStyle(to: storage, size: fontSize) }
-            if appending, let origin {
-                view.setSelectedRange(selection)
-                view.enclosingScrollView?.contentView.scroll(to: origin)
+            if continuing, let origin, let viewport {
+                if let selection { view.setSelectedRange(selection) }
+                viewport.scroll(to: origin)
             } else { view.scrollToBeginningOfDocument(nil) }
         }
-        if let jump, jump != coordinator.jump,
-           let mark = coordinator.marks.last(where: { $0.time <= jump.time }) {
-            coordinator.jump = jump
-            view.scrollRangeToVisible(mark.range)
-            view.showFindIndicator(for: mark.range)
+        // Subsecond timings can change without changing a single visible character.
+        coordinator.document = podcast
+        if let podcast, !podcast.marks.isEmpty {
+            let toggled = coordinator.follow != followPlayback
+            coordinator.follow = followPlayback
+            if toggled { coordinator.browsing = false }
+            coordinator.refresh(scroll: toggled || !continuing)
+            if let jump, jump != coordinator.jump {
+                coordinator.jump = jump
+                coordinator.browsing = false
+                let mark = podcast.marks[podcast.index(at: jump.time) ?? 0]
+                view.scrollRangeToVisible(mark.end == nil ? mark.range : NSUnionRange(mark.range, mark.body))
+                if mark.end == nil { view.showFindIndicator(for: mark.range) }
+            }
         }
         if coordinator.query != search {
             coordinator.query=search
@@ -161,11 +180,70 @@ struct TextReader: NSViewRepresentable {
         let store:AppStore
         weak var view:NSTextView?
         var text="",query=""
-        var marks: [PodcastDocument.Mark] = []
+        var document: PodcastDocument?
         var jump: PodcastJump?
+        var subscriptions = Set<AnyCancellable>()
+        var follow = true
+        var browsing = false
+        var restoring = false
+        private var highlighted: Int?
+
+        func observePlayback(in scroll: NSScrollView) {
+            let playback = store.podcasts.playback
+            playback.$position.combineLatest(playback.$playing).sink { [weak self] position, playing in
+                self?.updateHighlight(position: position, playing: playing)
+            }.store(in: &subscriptions)
+            // didLiveScroll also fires for a mouse wheel without a gesture phase.
+            NotificationCenter.default.publisher(for: NSScrollView.didLiveScrollNotification, object: scroll)
+                .sink { [weak self] _ in self?.browsing = true }.store(in: &subscriptions)
+            // A resumed episode can arrive before SwiftUI has sized its scroll view.
+            DispatchQueue.main.async { [weak self] in self?.refresh() }
+        }
+        func refresh(scroll: Bool = true) {
+            let playback = store.podcasts.playback
+            updateHighlight(position: playback.position, playing: playback.playing, force: scroll, allowScroll: scroll)
+        }
+        func clearHighlight() {
+            if let highlighted, let document {
+                view?.layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: document.marks[highlighted].body)
+            }
+            highlighted = nil
+        }
+        private func updateHighlight(position: Double, playing: Bool, force: Bool = false, allowScroll: Bool = true) {
+            guard let document, let view, let manager = view.layoutManager else { return }
+            guard playing || position > 0, let index = document.index(at: position),
+                  let end = document.marks[index].end, position < end else {
+                clearHighlight()
+                return
+            }
+            guard force || index != highlighted else { return }
+            let body = document.marks[index].body
+            if index != highlighted {
+                clearHighlight()
+                // Temporary attributes do not edit the transcript or move its selection.
+                manager.addTemporaryAttribute(.backgroundColor,
+                                              value: NSColor(red: 0.81, green: 0.91, blue: 0.80, alpha: 1),
+                                              forCharacterRange: body)
+                highlighted = index
+            }
+            guard allowScroll, follow, !browsing, view.selectedRange().length == 0, !selectionPopover.isShown,
+                  NSEvent.pressedMouseButtons & 1 == 0, let container = view.textContainer,
+                  let scroll = view.enclosingScrollView else { return }
+            let glyphs = manager.glyphRange(forCharacterRange: body, actualCharacterRange: nil)
+            let rect = manager.boundingRect(forGlyphRange: glyphs, in: container)
+                .offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
+            let viewport = scroll.contentView
+            var bounds = viewport.bounds
+            guard bounds.height > 0, rect.minY < bounds.minY || rect.maxY > bounds.maxY - 12 else { return }
+            bounds.origin.y = rect.minY - max(8, min(bounds.height * 0.32, bounds.height - rect.height - 12))
+            viewport.scroll(to: viewport.constrainBoundsRect(bounds).origin)
+            scroll.reflectScrolledClipView(viewport)
+        }
+
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             guard store.route == .podcasts,
-                  let mark = marks.first(where: { NSLocationInRange(charIndex, $0.range) }) else { return false }
+                  let mark = document?.marks.first(where: { NSLocationInRange(charIndex, $0.range) }) else { return false }
+            browsing = false
             store.audio.stop()
             store.podcasts.playback.seek(mark.time)
             store.podcasts.playback.play()
@@ -176,7 +254,7 @@ struct TextReader: NSViewRepresentable {
         let selectionPopover: SelectionPopoverController
         init(store:AppStore) { self.store=store; selectionPopover = SelectionPopoverController(store: store) }
         func textViewDidChangeSelection(_ notification:Notification) {
-            updateSelection()
+            if !restoring { updateSelection() }
         }
         func updateSelection() {
             selectionTask?.cancel()
@@ -189,12 +267,17 @@ struct TextReader: NSViewRepresentable {
                 guard selectedRange.length>0,let range=Range(selectedRange,in:source) else {
                     self.selectionPopover.dismiss(); self.store.clearSelection(); return
                 }
-                let selected=String(source[range])
-                let context=await Task.detached(priority:.userInitiated) {TextTools.context(in:source,range:selectedRange)}.value
+                let document = self.document
+                let result = await Task.detached(priority: .userInitiated) { () -> (text: String, context: String, page: Int)? in
+                    if let document { return document.selection(selectedRange) }
+                    return (String(source[range]), TextTools.context(in: source, range: selectedRange), 0)
+                }.value
                 guard !Task.isCancelled,self.view?.selectedRange()==selectedRange,
                       [.reading, .podcasts].contains(self.store.route), self.store.readingSource?.id == paperID else {return}
-                let seconds = self.marks.last { $0.range.location <= selectedRange.location }?.time ?? 0
-                self.store.updateSelection(selected,context:context,page:Int(seconds))
+                guard let result else {
+                    self.selectionPopover.dismiss(); self.store.clearSelection(); return
+                }
+                self.store.updateSelection(result.text,context:result.context,page:result.page)
                 if let manager = view.layoutManager, let container = view.textContainer {
                     let glyphs = manager.glyphRange(forCharacterRange: selectedRange, actualCharacterRange: nil)
                     guard glyphs.length > 0 else { return }

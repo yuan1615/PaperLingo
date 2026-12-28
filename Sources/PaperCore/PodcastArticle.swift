@@ -6,6 +6,9 @@ public struct PodcastPart: Codable, Equatable, Sendable, Identifiable {
     public let end: Double
     public let heading: String?
     public var transcript: String?
+    // Optional to preserve older transcriptions verbatim. Times use the media
+    // cuts, which can differ from the published chapter markers.
+    public var sentences: [PodcastSentence]?
     public var id: Double { start }
 
     // Older saved episodes used the same timeline for navigation and transcription.
@@ -15,7 +18,7 @@ public struct PodcastPart: Codable, Equatable, Sendable, Identifiable {
     public var mediaEnd: Double { cutEnd ?? end }
 
     private enum CodingKeys: String, CodingKey {
-        case start, end, heading, transcript
+        case start, end, heading, transcript, sentences
         case cutStart = "mediaStart"
         case cutEnd = "mediaEnd"
     }

@@ -21,7 +21,7 @@ PaperLingo 将 PDF 与网页阅读、选词翻译、英文发音和间隔复习�
 
 ## v0.4.0 Mac 口语练习
 
-本版为 **v0.4.0 构建 25**。三种口语主题都支持你打字或用麦克风发言，由 OpenAI Realtime 用语音回答。只用在线口语练习时，构建并打开 App 即可，本地模型为可选安装项。
+本版为 **v0.4.0 构建 26**。三种口语主题都支持你打字或用麦克风发言，由 OpenAI Realtime 用语音回答。只用在线口语练习时，构建并打开 App 即可，本地模型为可选安装项。
 
 <a id="keyboard-practice"></a>
 
@@ -84,7 +84,7 @@ PaperLingo 将 PDF 与网页阅读、选词翻译、英文发音和间隔复习�
 | 功能 | 行为 |
 | --- | --- |
 | 论文阅读 | 导入本地 PDF 或 HTTP(S) 链接，保留 PDF 图表、公式与双栏版式；保存阅读位置 |
-| [播客精听](#播客精听) | 导入 Apple 播客单集，按章节回听原声，使用本机字幕或 OpenAI 转录文章，选词查译并导出 Markdown |
+| [播客精听](#播客精听) | 导入 Apple 播客单集，使用本机字幕或 OpenAI 转录。在 Mac 上逐句对齐英文原声，播放时自动高亮，点时间戳回听、选词查译或导出 Markdown |
 | 选词与选句翻译 | 选区旁弹出翻译、朗读和更多操作，译文就地显示；保留所在句、论文来源与页码 |
 | 朗读 | OmniVoice 私人参考音色、macOS 系统语音或 OpenAI 内置音色。支持分段、慢速、固定音色并清理数字引用与重复缩写 |
 | 渐进朗读 | 长文本分段推理，首段完成即返回并播放，后续片段按序进入队列 |
@@ -122,7 +122,7 @@ PaperLingo 将 PDF 与网页阅读、选词翻译、英文发音和间隔复习�
 
 ### 从源码运行
 
-先安装 [Xcode Command Line Tools](https://developer.apple.com/xcode/resources/)，并确认 `swift --version` 与 `python3 --version` 可用。
+先安装 [Xcode Command Line Tools](https://developer.apple.com/xcode/resources/)，并确认 `swift --version` 与 `python3 --version` 可用。**只用播客精听**时，运行到 `bash scripts/build-app.sh` 即可，接着按[安装本地对齐模型](#podcast-alignment)准备播客专用环境。
 
 ```bash
 git clone https://github.com/yuan1615/PaperLingo.git
@@ -131,10 +131,13 @@ cd PaperLingo
 # 构建原生 macOS app，不下载模型
 bash scripts/build-app.sh
 
-# 首次安装两个模型及项目内运行环境，需要联网
+# 可选，安装本地翻译、朗读模型及项目内运行环境
 bash scripts/setup-local.sh
 
-# 安装研究与重排模型，共约 19.3 GB，支持中断后重新运行
+# 可选，安装播客英文逐句对齐模型，约 360 MiB
+python3 engine/install_alignment.py
+
+# 可选，安装研究与重排模型，共约 19.3 GB，支持中断后重新运行
 python3 engine/install_research.py
 python3 engine/install_reranker.py
 
@@ -175,10 +178,48 @@ open dist/PaperLingo.app
 **只想听原声或看已有字幕，无需 API Key。** 首次导入需联网。导入后可离线播放，并阅读已经保存在 Mac 上的文字。
 
 1. **导入单集。** 在 Apple 播客中分享具体的一集，复制带有 `i=` 单集编号的链接。打开侧栏「播客精听」（`⇧⌘B`），粘贴链接并点「导入单集」。也可用「导入链接」（`⇧⌘O`）。节目主页缺少单集编号，请从单集的分享菜单复制链接。
-2. **收听和回放。** 在「我的播客」切换单集。可拖动进度条、前后跳 15 秒或以 0.75–2 倍速播放，进度自动保存。点「章节」或正文中的时间可从对应片段开头回听。读到别处时，点定位按钮回到正在播放的片段。
+2. **收听和回放。** 在「我的播客」切换单集。可拖动进度条、前后跳 15 秒或以 0.75–2 倍速播放，进度自动保存。用「章节」跳到指定话题，点每句左侧的时间从该句回听。
 3. **边听边读。** 如果 Mac 上有这集可读取的 Apple 播客字幕，可直接选择「本机字幕」。需要生成文章时，按下方步骤转录。两份文字都可用时，可随时在「本机字幕」与「OpenAI」之间切换。
 4. **积累生词。** 选中单词、短语或句子即可翻译或朗读。成功查译的单词和短语自动进入生词本，整句可点「加入复习」。在生词本点「回到播客 →」可定位到原声片段。
 5. **导出文章。** 点右上角「… → 导出文章…」，把当前选中的文字版本保存为 Markdown，包含单集标题、原链接、文字来源和带时间的分段。转录过程中也能导出已完成的部分，完整文章请等转录结束后再导出。
+
+#### 逐句对齐、自动高亮与回听
+
+打开已有转录的单集，按播放即可。如果有两种文字来源，选择「OpenAI」。正文按句分行，每句左侧都有时间戳。**旧转录无需重新生成**，逐句对齐在 Mac 上完成，不会再次上传音频或产生转录费用。
+
+| 想做什么 | 怎么操作 |
+| --- | --- |
+| 边听边读 | 当前句以浅绿色高亮。暂停时保留当前句，继续播放或拖动进度条时，高亮随播放位置变化。 |
+| 回听一句 | 点该句左侧的时间戳，从这句话开始向后播放。想再听一次就再点同一个时间戳。 |
+| 翻看上下文 | 「跟随」默认开启，当前句快离开视野时自动滚动。手动滚动可暂时停止跟随，点定位按钮回到当前句并恢复跟随。关掉「跟随」仍会高亮。 |
+| 暂停或继续校准 | 「对齐中」显示已完成的段数。点击可暂停，之后点「校准时间」继续。已完成的段会保存在本机。 |
+
+安装模型后，打开旧单集或完成一段新转录时，PaperLingo 会用原声校准每句的起止时间，保留原文和 Markdown 导出的段落结构。**逐句同步**表示已有转录已校准。未装模型或校准尚未完成时，未处理的段会按词数估算时间，仍可播放和回听。选择「本机字幕」时沿用字幕时间，一条字幕里有多句时在该条内估算句界。
+
+<a id="podcast-alignment"></a>
+
+#### 安装本地对齐模型
+
+适用于 **v0.4.0 构建 26 及以上**。首次联网下载 [Wav2Vec2 Base 960h 英文模型](https://huggingface.co/facebook/wav2vec2-base-960h)（权重约 360 MiB），安装脚本自动校验 SHA-256。下载中断可重跑同一条命令。完成后可离线对齐已有的英文转录，无需 API Key。
+
+**从源码构建的 App**　先按[从源码运行](#从源码运行)构建 App。在仓库根目录执行以下命令。已运行过 `bash scripts/setup-local.sh` 的用户只需执行最后一行。
+
+```bash
+# 仅首次搭建播客专用环境时运行，需要已安装 Python 3.11
+python3.11 -m venv .runtime/venv
+.runtime/venv/bin/python -m pip install torch==2.8.0 torchaudio==2.8.0 safetensors numpy
+
+# 下载到 .runtime/models/wav2vec2-base-960h/model.safetensors
+python3 engine/install_alignment.py
+```
+
+**自带 Python 运行环境的新版离线 App**　如果尚未安装对齐权重，请在对应版本的源码根目录执行以下命令。模型写入当前用户的应用数据目录，无需修改已签名的 App。旧版 v0.2.3 离线包需先升级应用。
+
+```bash
+python3 engine/install_alignment.py "$HOME/Library/Application Support/PaperLingo/Engine"
+```
+
+**确认生效**　完全退出再打开 PaperLingo，进入「播客精听」并打开已有英文转录的单集。选择「OpenAI」后，工具栏会显示「对齐中」或「逐句同步」。若一直显示「估算时间」，请检查运行环境和模型是否装在当前 App 对应的目录。
 
 #### 用 OpenAI 转录为文章
 
@@ -242,6 +283,8 @@ flowchart TD
     Reader --> Store[PaperCore / SQLite 词库与复习]
     Podcast[播客精听 / 本机音频与字幕] --> Store
     Podcast --> Transcription[可选 OpenAI / 分段转录]
+    Transcription --> Alignment[本地 Wav2Vec2 / 英文逐句对齐]
+    Alignment --> Playback[逐句高亮与时间戳回听]
     Reader --> Cloud[可选 OpenAI / 翻译、词语讲解、朗读]
     Store --> Practice[口语练习 / 键盘或麦克风输入]
     Practice <--> Realtime[OpenAI Realtime / 语音回复与字幕]
@@ -288,11 +331,11 @@ docs/                     产品设计、开发、分发与验收记录
 | 内容 | 位置 |
 | --- | --- |
 | 论文、词库、查询与复习记录 | `~/Library/Application Support/PaperLingo/` |
-| 播客音频、字幕与转录文章 | `~/Library/Application Support/PaperLingo/Podcasts/`，导出的 Markdown 另存到你选择的位置 |
+| 播客音频、字幕、转录文章与逐句时间戳 | `~/Library/Application Support/PaperLingo/Podcasts/`，导出的 Markdown 另存到你选择的位置 |
 | OpenAI API Key | 这台 Mac 的登录钥匙串，禁止同步 |
 | 开发版模型、Python、日志和音频缓存 | 项目 `.runtime/` |
 | 离线安装版模型与运行环境 | `PaperLingo.app/Contents/Resources/Runtime/` |
-| 离线安装版可写日志与缓存 | `~/Library/Application Support/PaperLingo/Engine/` |
+| 离线安装版可写日志、缓存与另装的播客对齐模型 | `~/Library/Application Support/PaperLingo/Engine/` |
 
 从源码开发时，请将私人导出文件保存在仓库外或已忽略的 `Podcasts/` 目录。其他目录中的 Markdown 仍可被 Git 跟踪。
 
@@ -322,7 +365,7 @@ bash scripts/build-app.sh
 
 ## 当前边界
 
-- 播客转录中的人名、术语和多人重叠发言可能有误。时间链接定位到片段开头，便于回听核对，不提供逐词时间戳。
+- 播客转录中的人名、术语和多人重叠发言可能有误。逐句对齐针对英文，遇到抢话、长音乐段或转录漏字时可能偏早或偏晚。
 - 本地划选与本地摘要需要 PDF 文字层。OpenAI 全文摘要可以读页面图像与表格，效果受清晰度和模型上下文上限影响。关键数值请对照 PDF 核实。
 - 网页提取适用于静态正文；登录墙、反爬或动态网页可先由浏览器打印为 PDF。
 - 三页摘要刻意省略后文细节；AI 可能误解作者主张，重要结论、数值与限定条件应回到原文核对。

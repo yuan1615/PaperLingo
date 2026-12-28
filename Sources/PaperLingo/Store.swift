@@ -111,7 +111,8 @@ enum Route: String, CaseIterable { case reading = "阅读空间", podcasts="播�
     private var reviewContextTask: Task<Void, Never>?
     let engines = EngineManager()
     let audio = AudioService()
-    lazy var podcasts = PodcastLibrary(directory: dataURL, client: onlineClient)
+    lazy var podcasts = PodcastLibrary(directory: dataURL, client: onlineClient,
+                                       runtime: engines.runtime, work: engines.workDirectory)
     var readingSource: Paper? { route == .podcasts ? podcasts.current?.paper : selectedPaper }
     let speakingSession: SpeakingSession
     var speakingTurnContexts: [String: (mode: SpeakingPracticeMode, source: SpeakingPracticeSource?)] = [:]
